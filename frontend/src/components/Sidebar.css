@@ -1,0 +1,49 @@
+/* =========================================================
+   BARRA LATERAL: NOVA CONVERSA
+   ========================================================= */
+
+/* A barra tem mais elementos: a entrada em cascata continua */
+.sidebar > :nth-child(12) {
+  animation-delay: 0.44s;
+}
+
+.sidebar > :nth-child(13) {
+  animation-delay: 0.48s;
+}
+
+/* Sem "transform" no hover: a animação de entrada (fill both)
+   mantém o transform fixo e anularia o efeito. */
+.side-new {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: rgba(0, 229, 255, 0.07);
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.2s,
+    box-shadow 0.2s;
+}
+
+.side-new svg {
+  flex-shrink: 0;
+}
+
+.side-new:hover:not(:disabled) {
+  background: rgba(0, 229, 255, 0.14);
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.12);
+}
+
+.side-new:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

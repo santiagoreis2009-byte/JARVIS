@@ -1,0 +1,48 @@
+import type { BackendStatus, LlmStatus } from "../types";
+
+type StatusBarProps = {
+  status: BackendStatus;
+  llm: LlmStatus;
+  isThinking: boolean;
+};
+
+function resolveStatus(
+  status: BackendStatus,
+  llm: LlmStatus,
+  isThinking: boolean,
+) {
+  if (isThinking) {
+    return { className: "status-thinking", label: "A pensar..." };
+  }
+
+  if (status === "offline") {
+    return { className: "status-offline", label: "Offline" };
+  }
+
+  if (status === "checking") {
+    return { className: "status-checking", label: "A ligar..." };
+  }
+
+  if (llm.state === "offline") {
+    return { className: "status-offline", label: "Sem modelo" };
+  }
+
+  if (llm.state === "model_missing") {
+    return { className: "status-offline", label: "Modelo em falta" };
+  }
+
+  return { className: "status-online", label: "Online" };
+}
+
+function StatusBar({ status, llm, isThinking }: StatusBarProps) {
+  const { className, label } = resolveStatus(status, llm, isThinking);
+
+  return (
+    <div className={`status-pill ${className}`} role="status">
+      <span className="status-dot" />
+      {label}
+    </div>
+  );
+}
+
+export default StatusBar;

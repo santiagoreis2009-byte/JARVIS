@@ -1,0 +1,75 @@
+export type Sender = "user" | "jarvis";
+
+export type StepStatus = "running" | "done" | "error";
+
+// Um passo do JARVIS (normalmente o uso de uma ferramenta)
+export type Step = {
+  id: string;
+  name: string;
+  runningLabel: string;
+  doneLabel: string;
+  detail?: string;
+  status: StepStatus;
+};
+
+export type Message = {
+  id: string;
+  sender: Sender;
+  text: string;
+  time: number;
+  isError?: boolean;
+  // A resposta ainda está a ser produzida
+  pending?: boolean;
+  steps?: Step[];
+};
+
+export type BackendStatus = "checking" | "online" | "offline";
+
+// Estado do modelo de IA (Ollama)
+export type LlmState = "checking" | "online" | "offline" | "model_missing";
+
+export type LlmStatus = {
+  state: LlmState;
+  model: string | null;
+};
+
+// O que está a impedir o JARVIS de responder (se alguma coisa)
+export type Issue = "none" | "backend" | "ollama" | "model";
+
+export type OrbState = "idle" | "thinking" | "responding" | "offline";
+
+// Vista principal da aplicação
+export type View = "chat" | "memory" | "history";
+
+// Uma memória guardada (SQLite)
+export type MemoryItem = {
+  category: string;
+  key: string;
+  value: string;
+};
+
+// Uma conversa guardada no histórico
+export type ConversationSummary = {
+  id: string;
+  title: string;
+  // Momento da última mensagem (ms)
+  updatedAt: number;
+  // Quantas perguntas foram feitas
+  turns: number;
+};
+
+// Texto a pré-preencher no campo de escrita (atalhos da barra lateral)
+export type Draft = {
+  text: string;
+  nonce: number;
+};
+
+// Eventos enviados pelo backend em POST /api/chat/stream
+export type ChatEvent =
+  | { type: "status"; state: string; iteration: number }
+  | { type: "token"; text: string }
+  | { type: "reset" }
+  | { type: "tool_start"; name: string; arguments: Record<string, unknown> }
+  | { type: "tool_end"; name: string; ok: boolean; result: string }
+  | { type: "done"; response: string }
+  | { type: "error"; message: string };

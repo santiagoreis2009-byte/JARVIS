@@ -1,0 +1,160 @@
+import { useEffect, useRef, useState } from "react";
+
+import Background from "../components/Background";
+import Header from "../components/Header";
+import Sidebar from "../components/Sidebar";
+import Widgets from "../components/Widgets";
+import Hero from "../components/Hero";
+import ChatWindow from "../components/ChatWindow";
+import ChatInput from "../components/ChatInput";
+import MemoryPanel from "../components/MemoryPanel";
+import HistoryPanel from "../components/HistoryPanel";
+
+import { useChat } from "../hooks/useChat";
+import { useBackendStatus } from "../hooks/useBackendStatus";
+import { fetchConversations, loadConversation } from "../services/api";
+import type { Draft, Issue, OrbState, View } from "../types";
+
+function Home() {
+  const { messages, isLoading, phase, send, reset, load, restore } = useChat();
+  const { status, latency, llm } = useBackendStatus();
+
+  const [view, setView] = useState<View>("chat");
+  const [showWidgets, setShowWidgets] = useState(true);
+  const [draft, setDraft] = useState<Draft | null>(null);
+
+  const restoredRef = useRef(false);
+
+  // Ao abrir ou recarregar a página, recupera a conversa que o backend
+  // ainda tem em curso. Se o backend foi reiniciado não há nenhuma (o
+  // contexto dele também está vazio) e fica o ecrã inicial.
+  useEffect(() => {
+    if (restoredRef.current) return;
+
+    restoredRef.current = true;
+
+    fetchConversations()
+      .then(({ active }) => (active ? loadConversation(active) : []))
+      .then((loaded) => {
+        if (loaded.length > 0) {
+          restore(loaded);
+        }
+      })
+      .catch(() => {
+        // Backend desligado ou sem conversa: fica o ecrã inicial
+      });
+  }, [restore]);
+
+  const hasStarted = messages.length > 0;
+
+  const sentCount = messages.filter(
+    (message) => message.sender === "user",
+  ).length;
+
+  // O que está a impedir o JARVIS de responder (se alguma coisa)
+  let issue: Issue = "none";
+
+  if (status === "offline") {
+    issue = "backend";
+  } else if (llm.state === "offline") {
+    issue = "ollama";
+  } else if (llm.state === "model_missing") {
+    issue = "model";
+  }
+
+  let orbState: OrbState = "idle";
+
+  if (phase === "thinking" || phase === "tool") {
+    orbState = "thinking";
+  } else if (phase === "responding") {
+    orbState = "responding";
+  } else if (issue !== "none") {
+    orbState = "offline";
+  }
+
+  // Os atalhos levam sempre para a conversa
+  function sendMessage(text: string) {
+    setView("chat");
+    send(text);
+  }
+
+  function prefill(text: string) {
+    setView("chat");
+    setDraft({ text, nonce: Date.now() });
+  }
+
+  async function startNewChat() {
+    setView("chat");
+    setDraft(null);
+    await reset();
+  }
+
+  // Abre uma conversa do histórico. Se falhar, o erro sobe para o
+  // painel, que o mostra.
+  async function openFromHistory(id: string) {
+    const loaded = await loadConversation(id);
+
+    load(loaded);
+    setDraft(null);
+    setView("chat");
+  }
+
+  return (
+    <>
+      <Background state={orbState} />
+
+      <div className="app">
+        <Sidebar
+          orbState={orbState}
+          disabled={isLoading}
+          view={view}
+          showWidgets={showWidgets}
+          onViewChange={setView}
+          onToggleWidgets={() => setShowWidgets((value) => !value)}
+          onNewChat={startNewChat}
+          onSend={sendMessage}
+          onPrefill={prefill}
+        />
+
+        <div className="main">
+          <Header status={status} llm={llm} isThinking={isLoading} />
+
+          {view === "memory" ? (
+            <MemoryPanel />
+          ) : view === "history" ? (
+            <HistoryPanel
+              disabled={isLoading}
+              onOpen={openFromHistory}
+              onDeletedActive={() => load([])}
+            />
+          ) : hasStarted ? (
+            <ChatWindow messages={messages} isLoading={isLoading} />
+          ) : (
+            <Hero status={status} state={orbState} issue={issue} />
+          )}
+
+          {view === "chat" && (
+            <ChatInput
+              key={draft?.nonce ?? 0}
+              draft={draft}
+              onSend={send}
+              disabled={isLoading}
+            />
+          )}
+        </div>
+
+        {showWidgets && (
+          <Widgets
+            status={status}
+            llm={llm}
+            latency={latency}
+            orbState={orbState}
+            messageCount={sentCount}
+          />
+        )}
+      </div>
+    </>
+  );
+}
+
+export default Home;

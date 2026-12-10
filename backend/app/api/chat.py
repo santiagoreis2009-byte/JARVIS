@@ -1,0 +1,213 @@
+import json
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+
+from app.models.chat import ChatRequest
+from app.brain.brain import Brain
+from app.memory.conversation_store import build_ui_messages
+
+router = APIRouter()
+
+brain = Brain()
+
+
+def _sse(event: dict) -> str:
+
+    """Formata um evento no formato Server-Sent Events."""
+
+    payload = json.dumps(
+        event,
+        ensure_ascii=False,
+        default=str
+    )
+
+    return f"data: {payload}\n\n"
+
+
+# =========================================================
+# CONVERSA
+# =========================================================
+
+@router.post("/chat")
+async def chat(request: ChatRequest):
+
+    response = await brain.process(request.message)
+
+    return response
+
+
+@router.post("/chat/stream")
+async def chat_stream(request: ChatRequest):
+
+    async def event_source():
+
+        try:
+
+            async for event in brain.process_stream(request.message):
+
+                yield _sse(event)
+
+        except Exception as error:
+
+            print(f"Erro no streaming: {error}")
+
+            yield _sse(
+                {
+                    "type": "error",
+                    "message": str(error),
+                }
+            )
+
+    return StreamingResponse(
+        event_source(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/reset")
+async def reset():
+
+    """
+    Começa uma conversa nova. A anterior fica guardada no histórico
+    e as memórias guardadas (SQLite) não são tocadas.
+    """
+
+    brain.new_conversation()
+
+    return {"status": "ok"}
+
+
+# =========================================================
+# HISTÓRICO DE CONVERSAS
+# =========================================================
+
+@router.get("/conversations")
+async def list_conversations():
+
+    return {
+        "active": brain.conversation_id,
+        "items": brain.store.summaries(),
+    }
+
+
+@router.post("/conversations/{conversation_id}/open")
+async def open_conversation(conversation_id: str):
+
+    """
+    Abre uma conversa guardada: o backend passa a usá-la como contexto
+    e devolve as mensagens no formato do ecrã.
+    """
+
+    loaded = brain.open_conversation(conversation_id)
+
+    if loaded is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Conversa não encontrada."
+        )
+
+    title, rows = loaded
+
+    return {
+        "id": conversation_id,
+        "title": title,
+        "messages": build_ui_messages(conversation_id, rows),
+    }
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation(conversation_id: str):
+
+    if not brain.store.delete(conversation_id):
+
+        raise HTTPException(
+            status_code=404,
+            detail="Conversa não encontrada."
+        )
+
+    was_active = brain.conversation_id == conversation_id
+
+    if was_active:
+        brain.new_conversation()
+
+    return {
+        "deleted": True,
+        "was_active": was_active,
+    }
+
+
+# =========================================================
+# ESTADO
+# =========================================================
+
+@router.get("/health")
+async def health():
+
+    """Resposta imediata: serve para saber se o backend está vivo."""
+
+    return {"status": "ok"}
+
+
+@router.get("/status")
+async def status():
+
+    """Estado do modelo de IA (Ollama): acessível? modelo descarregado?"""
+
+    return await brain.llm.health()
+
+
+# =========================================================
+# MEMÓRIA
+# =========================================================
+
+# Nota: estas rotas são "async def" (e não "def") de propósito:
+# assim correm na mesma thread que o resto da aplicação, e a ligação
+# ao SQLite não é usada noutra thread.
+
+@router.get("/memory/items")
+async def memory_items():
+
+    """Todas as memórias guardadas, ordenadas por categoria e chave."""
+
+    items = [
+        {
+            "category": category,
+            "key": key,
+            "value": value,
+        }
+        for category, key, value in brain.memory.get_all_memories()
+    ]
+
+    items.sort(key=lambda item: (item["category"], item["key"]))
+
+    return items
+
+
+@router.delete("/memory/items")
+async def delete_memory_item(key: str, category: str):
+
+    """Apaga uma memória (categoria + chave exatas) e confirma."""
+
+    if brain.memory.get_memory(key, category) is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Memória não encontrada."
+        )
+
+    brain.memory.delete_memory(key, category)
+
+    if brain.memory.get_memory(key, category) is not None:
+
+        raise HTTPException(
+            status_code=500,
+            detail="Não foi possível apagar a memória."
+        )
+
+    return {"deleted": True}
