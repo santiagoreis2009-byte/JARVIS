@@ -7,6 +7,7 @@ import type {
   Message,
   Sender,
   Step,
+  SystemMetrics,
 } from "../types";
 
 const API_URL = "http://127.0.0.1:8000";
@@ -327,4 +328,11 @@ export async function checkBackend(): Promise<BackendCheck> {
       model: status.data.model || null,
     },
   };
+}
+
+// Estado do computador (CPU, RAM, disco, GPU). Devolve null se falhar.
+export async function fetchSystemMetrics(): Promise<SystemMetrics | null> {
+  const result = await getJson<SystemMetrics>("/api/system", 4000);
+
+  return result ? result.data : null;
 }

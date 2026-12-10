@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 from fastapi import APIRouter, HTTPException
@@ -6,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from app.models.chat import ChatRequest
 from app.brain.brain import Brain
 from app.memory.conversation_store import build_ui_messages
+from app.tools.system_tools import SystemTools
 
 router = APIRouter()
 
@@ -160,6 +162,24 @@ async def status():
     """Estado do modelo de IA (Ollama): acessível? modelo descarregado?"""
 
     return await brain.llm.health()
+
+
+@router.get("/system")
+async def system():
+
+    """Estado do computador: CPU, RAM, disco e GPU."""
+
+    try:
+
+        # Numa thread à parte: o nvidia-smi demora uma fração de segundo
+        return await asyncio.to_thread(SystemTools.get_metrics)
+
+    except Exception as error:
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Não foi possível ler o estado do computador: {error}"
+        )
 
 
 # =========================================================

@@ -58,6 +58,25 @@ export type ConversationSummary = {
   turns: number;
 };
 
+// Estado do computador (GET /api/system)
+export type SystemMetrics = {
+  cpu: { percent: number; threads: number };
+  ram: { percent: number; used_gb: number; total_gb: number };
+  disk: {
+    mount: string;
+    percent: number;
+    free_gb: number;
+    total_gb: number;
+  } | null;
+  gpu: {
+    name: string;
+    percent: number | null;
+    vram_used_gb: number | null;
+    vram_total_gb: number | null;
+    temperature: number | null;
+  } | null;
+};
+
 // Texto a pré-preencher no campo de escrita (atalhos da barra lateral)
 export type Draft = {
   text: string;

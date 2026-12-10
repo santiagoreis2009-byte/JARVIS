@@ -56,6 +56,31 @@ class ToolSchema:
             }
 
         # =====================================================
+        # SYSTEM INFO (sem parâmetros)
+        # =====================================================
+
+        if tool.name == "system_info":
+
+            return {
+                "type": "function",
+                "function": {
+                    "name": "system_info",
+                    "description": (
+                        "Lê o estado atual do computador: utilização "
+                        "do CPU, RAM, disco e GPU (utilização, VRAM e "
+                        "temperatura). Usa quando o utilizador "
+                        "perguntar pelo desempenho, pela memória RAM, "
+                        "pelo espaço em disco, pela temperatura ou pelo "
+                        "estado do computador."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                    },
+                },
+            }
+
+        # =====================================================
         # MEMORY
         # =====================================================
 

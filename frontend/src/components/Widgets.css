@@ -14,3 +14,87 @@
   color: var(--warm);
   overflow-wrap: anywhere;
 }
+
+/* =========================================================
+   WIDGET "COMPUTADOR"
+   ========================================================= */
+
+/* Atraso da entrada do quarto widget (os três primeiros estão no index.css) */
+.widgets > .widget:nth-child(4) {
+  animation-delay: 0.3s;
+}
+
+.widgets > .widget:nth-child(4)::before {
+  animation-delay: -1s;
+}
+
+.widget-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.meter {
+  padding: 8px 0 10px;
+  border-bottom: 1px solid rgba(80, 170, 255, 0.08);
+}
+
+.meter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.meter-label {
+  color: var(--text-muted);
+}
+
+.meter-value {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-align: right;
+  color: var(--text);
+}
+
+.meter-track {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(80, 170, 255, 0.12);
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--blue), var(--accent));
+  transition:
+    width 0.6s ease,
+    background 0.3s;
+}
+
+.meter.warm .meter-fill {
+  background: var(--warm);
+}
+
+.meter.hot .meter-fill {
+  background: var(--danger);
+}
+
+.meter.hot .meter-value {
+  color: var(--danger);
+}
+
+.gpu-name {
+  margin: 8px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}

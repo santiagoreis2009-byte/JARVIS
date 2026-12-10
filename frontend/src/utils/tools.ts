@@ -74,6 +74,12 @@ export function describeTool(
         doneLabel: "Horas consultadas",
       };
 
+    case "system_info":
+      return {
+        runningLabel: "A ler o estado do computador",
+        doneLabel: "Estado do computador lido",
+      };
+
     case "memory":
       return describeMemory(args);
 
