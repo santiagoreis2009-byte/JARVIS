@@ -9,11 +9,16 @@ import ChatWindow from "../components/ChatWindow";
 import ChatInput from "../components/ChatInput";
 import MemoryPanel from "../components/MemoryPanel";
 import HistoryPanel from "../components/HistoryPanel";
+import GestureControl from "../components/GestureControl";
 
 import { useChat } from "../hooks/useChat";
 import { useBackendStatus } from "../hooks/useBackendStatus";
 import { fetchConversations, loadConversation } from "../services/api";
+import type { SwipeDirection } from "../gestures/recognizer";
 import type { Draft, Issue, OrbState, View } from "../types";
+
+// Ordem das vistas para os deslizes com a mão
+const VIEW_ORDER: View[] = ["chat", "history", "memory"];
 
 function Home() {
   const { messages, isLoading, phase, send, reset, load, restore } = useChat();
@@ -21,6 +26,7 @@ function Home() {
 
   const [view, setView] = useState<View>("chat");
   const [showWidgets, setShowWidgets] = useState(true);
+  const [gesturesOn, setGesturesOn] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
 
   const restoredRef = useRef(false);
@@ -99,6 +105,17 @@ function Home() {
     setView("chat");
   }
 
+  // Deslizar para a esquerda avança para a vista seguinte (como num
+  // telemóvel); para a direita, volta atrás. Não dá a volta nas pontas.
+  function handleSwipe(direction: SwipeDirection) {
+    setView((current) => {
+      const index = VIEW_ORDER.indexOf(current);
+      const next = direction === "left" ? index + 1 : index - 1;
+
+      return VIEW_ORDER[Math.max(0, Math.min(VIEW_ORDER.length - 1, next))];
+    });
+  }
+
   return (
     <>
       <Background state={orbState} />
@@ -109,8 +126,10 @@ function Home() {
           disabled={isLoading}
           view={view}
           showWidgets={showWidgets}
+          gesturesOn={gesturesOn}
           onViewChange={setView}
           onToggleWidgets={() => setShowWidgets((value) => !value)}
+          onToggleGestures={() => setGesturesOn((value) => !value)}
           onNewChat={startNewChat}
           onSend={sendMessage}
           onPrefill={prefill}
@@ -153,6 +172,13 @@ function Home() {
           />
         )}
       </div>
+
+      {gesturesOn && (
+        <GestureControl
+          onSwipe={handleSwipe}
+          onClose={() => setGesturesOn(false)}
+        />
+      )}
     </>
   );
 }

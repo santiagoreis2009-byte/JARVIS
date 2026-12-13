@@ -1,5 +1,8 @@
 import { useEffect, type RefObject } from "react";
 
+import { AIM_EVENT } from "../gestures/events";
+import type { AimDetail } from "../gestures/events";
+
 // Inclinação máxima, em graus
 const MAX_Y = 20;
 const MAX_X = 14;
@@ -11,7 +14,8 @@ function clamp(value: number): number {
   return Math.max(-1, Math.min(1, value));
 }
 
-// Faz o orbe inclinar-se na direção do rato.
+// Faz o orbe inclinar-se na direção do rato e, com os gestos ligados,
+// na direção da mão (evento AIM_EVENT).
 // Escreve diretamente variáveis CSS no elemento (sem re-renders do React).
 export function useOrbTilt(
   ref: RefObject<HTMLElement | null>,
@@ -57,20 +61,23 @@ export function useOrbTilt(
       }
     };
 
-    const onMove = (event: PointerEvent) => {
+    // Aponta para um ponto do ecrã (em píxeis)
+    const aimAt = (clientX: number, clientY: number) => {
       const rect = el.getBoundingClientRect();
 
       targetX = clamp(
-        (event.clientX - (rect.left + rect.width / 2)) /
-          (window.innerWidth / 2),
+        (clientX - (rect.left + rect.width / 2)) / (window.innerWidth / 2),
       );
 
       targetY = clamp(
-        (event.clientY - (rect.top + rect.height / 2)) /
-          (window.innerHeight / 2),
+        (clientY - (rect.top + rect.height / 2)) / (window.innerHeight / 2),
       );
 
       kick();
+    };
+
+    const onMove = (event: PointerEvent) => {
+      aimAt(event.clientX, event.clientY);
     };
 
     const onLeave = () => {
@@ -79,13 +86,25 @@ export function useOrbTilt(
       kick();
     };
 
+    const onAim = (event: Event) => {
+      const detail = (event as CustomEvent<AimDetail>).detail;
+
+      if (detail) {
+        aimAt(detail.x * window.innerWidth, detail.y * window.innerHeight);
+      } else {
+        onLeave();
+      }
+    };
+
     window.addEventListener("pointermove", onMove, { passive: true });
     window.addEventListener("blur", onLeave);
+    window.addEventListener(AIM_EVENT, onAim);
     document.documentElement.addEventListener("pointerleave", onLeave);
 
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("blur", onLeave);
+      window.removeEventListener(AIM_EVENT, onAim);
       document.documentElement.removeEventListener("pointerleave", onLeave);
 
       cancelAnimationFrame(raf);

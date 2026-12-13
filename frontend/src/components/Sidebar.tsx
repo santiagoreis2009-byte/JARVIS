@@ -9,8 +9,10 @@ type SidebarProps = {
   disabled: boolean;
   view: View;
   showWidgets: boolean;
+  gesturesOn: boolean;
   onViewChange: (view: View) => void;
   onToggleWidgets: () => void;
+  onToggleGestures: () => void;
   onNewChat: () => void;
   onSend: (text: string) => void;
   onPrefill: (text: string) => void;
@@ -39,8 +41,10 @@ function Sidebar({
   disabled,
   view,
   showWidgets,
+  gesturesOn,
   onViewChange,
   onToggleWidgets,
+  onToggleGestures,
   onNewChat,
   onSend,
   onPrefill,
@@ -122,6 +126,21 @@ function Sidebar({
       </button>
 
       <div className="side-spacer" />
+
+      <button
+        className={`side-item side-toggle${gesturesOn ? " on" : ""}`}
+        aria-pressed={gesturesOn}
+        onClick={onToggleGestures}
+      >
+        <Icon>
+          <path d="M18 11V6a2 2 0 0 0-4 0" />
+          <path d="M14 10V4a2 2 0 0 0-4 0v2" />
+          <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+          <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+        </Icon>
+        Gestos
+        {gesturesOn && <span className="side-live">câmara</span>}
+      </button>
 
       <button className="side-item" onClick={onToggleWidgets}>
         <Icon>
