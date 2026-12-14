@@ -19,10 +19,12 @@ from app.llm.base import BaseLLM, LLMError
 MODEL = "qwen3:4b-instruct"
 
 # Tamanho do contexto. Tem de chegar para: system prompt + schemas
-# das ferramentas + conversa. Se for pequeno demais, o Ollama corta
-# o início (system prompt incluído) e o modelo "esquece" as regras
-# e a pergunta. Com a RTX 5070 pode subir (8192 ou mais).
-NUM_CTX = 4096
+# das ferramentas + instruções permanentes + conversa + resposta.
+# Se for pequeno demais, o Ollama corta o início (system prompt
+# incluído) e o modelo "esquece" as regras e a pergunta.
+# O prompt de arranque ocupa cerca de 3500 tokens: 6144 dá folga.
+# Com a RTX 5070 pode subir (8192 ou mais).
+NUM_CTX = 6144
 
 # Máximo de tokens por resposta. Impede que um modelo descontrolado
 # fique minutos a gerar texto.
@@ -133,12 +135,29 @@ class OllamaLLM(BaseLLM):
 
     def _build_messages(self, messages: list) -> list:
 
+        """
+        Prompt do sistema + conversa. Mensagens de sistema no início
+        (por exemplo, as instruções permanentes do utilizador) juntam-se
+        ao prompt principal, para o modelo receber um só prompt de sistema.
+        """
+
+        system = SYSTEM_PROMPT
+
+        rest = list(messages)
+
+        while rest and rest[0].get("role") == "system":
+
+            extra = str(rest.pop(0).get("content") or "").strip()
+
+            if extra:
+                system = f"{system}\n\n{extra}"
+
         return [
             {
                 "role": "system",
-                "content": SYSTEM_PROMPT,
+                "content": system,
             },
-            *messages,
+            *rest,
         ]
 
     # =====================================================

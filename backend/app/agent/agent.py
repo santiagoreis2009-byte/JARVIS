@@ -3,6 +3,14 @@ import re
 import unicodedata
 from collections.abc import AsyncIterator, Mapping
 
+from app.memory.instructions import (
+    INSTRUCTIONS_CATEGORY,
+    build_instruction_block,
+    instruction_key,
+    is_instruction_category,
+    looks_like_instruction,
+)
+
 
 # =========================================================
 # CONFIGURAÇÃO
@@ -56,15 +64,34 @@ NUDGE_SKIPPED_MEMORY = (
     "o resultado."
 )
 
+# O utilizador deu uma regra permanente e o modelo não a guardou
+NUDGE_MISSED_INSTRUCTION = (
+    "[Aviso do sistema] O utilizador parece ter dado uma instrução "
+    "permanente sobre como deves falar ou comportar-te, mas nada foi "
+    "guardado. Se for isso, chama agora a ferramenta memory com "
+    "action=save, category=instruções, uma key curta (por exemplo "
+    "'tratamento') e, como value, a instrução escrita como ordem para ti, "
+    "numa frase (por exemplo: 'Trata o utilizador apenas por Sr.'). Só "
+    "respondes depois de receberes a confirmação. Se não for uma "
+    "instrução permanente, responde normalmente."
+)
+
 NUDGES = {
     "leaked": NUDGE_LEAKED,
     "skipped_memory": NUDGE_SKIPPED_MEMORY,
+    "missed_instruction": NUDGE_MISSED_INSTRUCTION,
 }
 
 # Resposta quando o modelo insiste em "guardar" sem chamar a ferramenta
 LEAK_FALLBACK = (
     "Não consegui guardar essa informação: o pedido não chegou a ser "
     "executado. Diz-me outra vez o que queres guardar."
+)
+
+# Juntada à resposta quando uma instrução não ficou guardada
+INSTRUCTION_NOT_SAVED_NOTE = (
+    "\n\n(Não consegui guardar isto como instrução permanente, por isso só "
+    "vale para esta conversa. Diz-me outra vez se quiseres que fique guardado.)"
 )
 
 # Confirmação que a ferramenta de memória devolve ao guardar
@@ -82,7 +109,7 @@ _NOT_DELETE = re.compile(r"\bnao (te )?esquec\w*")
 _LEAKED_CALL = re.compile(
     r"\baction\s*[=:]\s*['\"]?(save|get|search|list|delete)\b"
     r"|<tool_call>"
-    r"|\"name\"\s*:\s*\"(memory|calculator|time)\""
+    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather)\""
 )
 
 # Pergunta sobre o próprio utilizador
@@ -182,6 +209,20 @@ class Agent:
             "pedidos)"
         )
 
+        # Instruções permanentes do utilizador: vão no início, como
+        # mensagem do sistema, em todos os pedidos. Não ficam no
+        # histórico (ficam antes do ponto "base" abaixo).
+        instructions = self._instruction_block()
+
+        if instructions:
+
+            _debug("INSTRUÇÕES ATIVAS", instructions)
+
+            messages.insert(
+                0,
+                {"role": "system", "content": instructions}
+            )
+
         # Tudo o que for acrescentado depois deste ponto é "rasto"
         base = len(messages)
 
@@ -206,6 +247,9 @@ class Agent:
 
         # Foi guardada alguma memória com sucesso neste pedido?
         saved_ok = False
+
+        # E foi guardada uma instrução permanente?
+        saved_instruction = False
 
         # A ferramenta de memória foi usada neste pedido?
         used_memory = False
@@ -279,13 +323,15 @@ class Agent:
                     content = "Não consegui gerar uma resposta."
 
                 # O modelo escreveu os parâmetros em vez de chamar a
-                # ferramenta, ou disse "não tenho" sem consultar a
-                # memória? Corrige-se uma vez cada.
+                # ferramenta, disse "não tenho" sem consultar a
+                # memória, ou deixou por guardar uma regra permanente?
+                # Corrige-se uma vez cada.
                 kind = self._needs_correction(
                     message,
                     content,
                     used_memory,
                     saved_ok,
+                    saved_instruction,
                 )
 
                 if (
@@ -323,10 +369,20 @@ class Agent:
 
                     continue
 
-                # Insistiu em "guardar" sem chamar a ferramenta:
-                # não se deixa passar uma confirmação falsa.
                 if not saved_ok and self._looks_leaked(content):
+
+                    # Insistiu em "guardar" sem chamar a ferramenta:
+                    # não se deixa passar uma confirmação falsa.
                     content = LEAK_FALLBACK
+
+                elif (
+                    "missed_instruction" in corrected
+                    and not saved_instruction
+                ):
+
+                    # Foi avisado e a regra continua sem ficar guardada:
+                    # o utilizador tem de saber que só vale agora.
+                    content = f"{content}{INSTRUCTION_NOT_SAVED_NOTE}"
 
                 yield {
                     "type": "done",
@@ -364,6 +420,13 @@ class Agent:
                     name,
                     arguments,
                     allowed
+                )
+
+                # As instruções guardam-se sempre na sua categoria,
+                # com uma chave própria
+                arguments = self._normalize_instruction(
+                    name,
+                    arguments
                 )
 
                 key = self._call_key(name, arguments)
@@ -501,7 +564,13 @@ class Agent:
                     used_memory = True
 
                     if ok and result.startswith(SAVE_CONFIRMATION):
+
                         saved_ok = True
+
+                        if is_instruction_category(
+                            arguments.get("category")
+                        ):
+                            saved_instruction = True
 
                 _debug("TOOL RESPONSE", result)
 
@@ -543,6 +612,58 @@ class Agent:
     # AUXILIARES
     # =====================================================
 
+    def _instruction_block(self) -> str:
+
+        """
+        Instruções permanentes guardadas na memória, em texto para o
+        prompt. Se a memória falhar, o JARVIS continua sem elas.
+        """
+
+        getter = getattr(self.memory, "get_all_memories", None)
+
+        if getter is None:
+            return ""
+
+        try:
+            return build_instruction_block(getter())
+
+        except Exception as error:
+
+            _debug("ERRO NAS INSTRUÇÕES", str(error))
+
+            return ""
+
+    @staticmethod
+    def _normalize_instruction(name, arguments: dict) -> dict:
+
+        """
+        Quando a chamada é para a categoria das instruções, garante a
+        categoria certa (com acentos) e a chave com prefixo. Assim uma
+        instrução nunca substitui um facto (por exemplo, o 'nome').
+        """
+
+        if name != "memory":
+            return arguments
+
+        if not is_instruction_category(arguments.get("category")):
+            return arguments
+
+        action = str(arguments.get("action", "")).strip().lower()
+
+        if action not in ("save", "get", "delete"):
+            return arguments
+
+        fixed = dict(arguments)
+
+        fixed["category"] = INSTRUCTIONS_CATEGORY
+
+        if fixed.get("key"):
+            fixed["key"] = instruction_key(fixed["key"])
+        elif action == "save":
+            fixed["key"] = instruction_key("geral")
+
+        return fixed
+
     @staticmethod
     def _looks_leaked(content: str) -> bool:
 
@@ -555,20 +676,27 @@ class Agent:
         message: str,
         content: str,
         used_memory: bool,
-        saved_ok: bool
+        saved_ok: bool,
+        saved_instruction: bool = False
     ):
 
         """
         Devolve o tipo de correção a fazer ao modelo, ou None.
 
-        leaked          escreveu "action = save..." em vez de chamar
-                        a ferramenta (e nada foi guardado)
-        skipped_memory  respondeu "não tenho" a uma pergunta sobre o
-                        utilizador sem consultar a memória
+        leaked              escreveu "action = save..." em vez de chamar
+                            a ferramenta (e nada foi guardado)
+        missed_instruction  o utilizador deu uma regra permanente
+                            ("a partir de agora...") e nada ficou guardado
+                            na categoria das instruções
+        skipped_memory      respondeu "não tenho" a uma pergunta sobre o
+                            utilizador sem consultar a memória
         """
 
         if not saved_ok and Agent._looks_leaked(content):
             return "leaked"
+
+        if not saved_instruction and looks_like_instruction(message):
+            return "missed_instruction"
 
         if (
             not used_memory

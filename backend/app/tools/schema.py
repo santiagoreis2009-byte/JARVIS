@@ -68,14 +68,48 @@ class ToolSchema:
                     "description": (
                         "Lê o estado atual do computador: utilização "
                         "do CPU, RAM, disco e GPU (utilização, VRAM e "
-                        "temperatura). Usa quando o utilizador "
+                        "temperatura da GPU). Usa quando o utilizador "
                         "perguntar pelo desempenho, pela memória RAM, "
-                        "pelo espaço em disco, pela temperatura ou pelo "
-                        "estado do computador."
+                        "pelo espaço em disco, pela temperatura da GPU "
+                        "ou pelo estado do computador."
                     ),
                     "parameters": {
                         "type": "object",
                         "properties": {},
+                    },
+                },
+            }
+
+        # =====================================================
+        # WEATHER
+        # =====================================================
+
+        if tool.name == "weather":
+
+            return {
+                "type": "function",
+                "function": {
+                    "name": "weather",
+                    "description": (
+                        "Consulta o tempo atual e a previsão dos próximos "
+                        "dias. Usa quando o utilizador perguntar pelo "
+                        "tempo, pela meteorologia, se vai chover, pelo "
+                        "frio, pelo calor, pelo vento ou pela temperatura "
+                        "no exterior."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "location": {
+                                "type": "string",
+                                "description": (
+                                    "Cidade ou localidade (por exemplo: "
+                                    "Leiria). Deixa vazio se o utilizador "
+                                    "não indicar nenhuma: usa-se a "
+                                    "localização guardada."
+                                ),
+                            }
+                        },
                     },
                 },
             }
@@ -96,7 +130,8 @@ class ToolSchema:
                         "Utiliza esta ferramenta para guardar "
                         "informações pessoais, preferências, "
                         "configurações, projetos, localização, "
-                        "hobbies, objetivos e outros dados que "
+                        "hobbies, objetivos, regras permanentes sobre "
+                        "como deves falar com ele e outros dados que "
                         "possam ser úteis em conversas futuras. "
                         "Também pode consultar, pesquisar, listar "
                         "e apagar memórias."
@@ -155,8 +190,9 @@ class ToolSchema:
                             "value": {
                                 "type": "string",
                                 "description": (
-                                    "Valor concreto da informação "
-                                    "a guardar. "
+                                    "Informação a guardar. Pode ser uma "
+                                    "palavra ou uma frase curta, quando "
+                                    "há mais do que um detalhe. "
                                     "Exemplo: se o utilizador disser "
                                     "'Tenho uma bicicleta chamada "
                                     "Thunder', o value deve ser "
@@ -181,7 +217,10 @@ class ToolSchema:
                                     "preferências, projetos, escola, "
                                     "localização, hobbies, família, "
                                     "jogos, filmes, objetivos, "
-                                    "outros."
+                                    "outros. "
+                                    "Usa 'instruções' para regras "
+                                    "permanentes sobre como deves "
+                                    "falar ou comportar-te."
                                 ),
                             },
 

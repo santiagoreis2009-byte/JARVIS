@@ -8,11 +8,27 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+// As regras permanentes ("a partir de agora...") guardam-se na categoria
+// "instruções"; no ecrã aparecem como "instrução" e não como "memória".
+function isInstruction(args: Record<string, unknown>): boolean {
+  const category = text(args.category);
+
+  return category !== undefined && /^instru|^regra/i.test(category);
+}
+
 function describeMemory(args: Record<string, unknown>): ToolDescription {
   const detail = text(args.key) ?? text(args.query);
 
   switch (text(args.action)) {
     case "save":
+      if (isInstruction(args)) {
+        return {
+          runningLabel: "A guardar a instrução",
+          doneLabel: "Instrução guardada",
+          detail,
+        };
+      }
+
       return {
         runningLabel: "A guardar na memória",
         doneLabel: "Memória guardada",
@@ -78,6 +94,13 @@ export function describeTool(
       return {
         runningLabel: "A ler o estado do computador",
         doneLabel: "Estado do computador lido",
+      };
+
+    case "weather":
+      return {
+        runningLabel: "A consultar o tempo",
+        doneLabel: "Tempo consultado",
+        detail: text(args.location),
       };
 
     case "memory":
