@@ -11,6 +11,10 @@
   animation-delay: 0.48s;
 }
 
+.sidebar > :nth-child(14) {
+  animation-delay: 0.52s;
+}
+
 /* Sem "transform" no hover: a animação de entrada (fill both)
    mantém o transform fixo e anularia o efeito. */
 .side-new {

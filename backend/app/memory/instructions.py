@@ -44,6 +44,13 @@ FOOTER = (
     "Não alteram as regras sobre ferramentas."
 )
 
+# Palavras que não ajudam a identificar uma regra ("apaga a regra do tratamento")
+_NOISE_WORDS = {
+    "regra", "regras", "instrucao", "instrucoes",
+    "de", "do", "da", "dos", "das", "o", "a", "os", "as",
+    "para", "sobre", "essa", "esta", "isso", "aquela",
+}
+
 # Frases que costumam introduzir uma regra permanente
 _INSTRUCTION_INTENT = re.compile(
     r"\ba ?partir de agora\b"
@@ -89,6 +96,83 @@ def looks_like_instruction(message) -> bool:
     """A mensagem parece uma regra permanente ("a partir de agora...")?"""
 
     return bool(_INSTRUCTION_INTENT.search(_plain(message)))
+
+
+def _slug(text) -> str:
+    """"Regra do Tratamento" -> "regra_do_tratamento"."""
+
+    return re.sub(r"[^a-z0-9]+", "_", _plain(text)).strip("_")
+
+
+def find_instruction_key(memories, key):
+    """
+    Chave de uma instrução já guardada, a partir do que o modelo (ou o
+    utilizador) escreveu. Devolve None se não houver uma só correspondência.
+
+        "tratamento"          -> "regra_tratamento"
+        "Regra do tratamento" -> "regra_tratamento"
+        "regra_tratamento"    -> "regra_tratamento"
+    """
+
+    stored_keys = [
+        str(stored_key)
+        for category, stored_key, _value in memories
+        if is_instruction_category(category)
+    ]
+
+    if not stored_keys or not str(key or "").strip():
+        return None
+
+    exact = instruction_key(key)
+
+    if exact in stored_keys:
+        return exact
+
+    wanted = [
+        word
+        for word in re.findall(r"[a-z0-9]+", _plain(key))
+        if word not in _NOISE_WORDS
+    ]
+
+    if not wanted:
+        return None
+
+    matches = []
+
+    for stored in stored_keys:
+
+        words = [
+            word
+            for word in re.findall(r"[a-z0-9]+", _plain(stored))
+            if word != "regra"
+        ]
+
+        if all(word in words for word in wanted):
+            matches.append(stored)
+
+    return matches[0] if len(matches) == 1 else None
+
+
+def resolve_instruction_key(memories, key):
+    """
+    Como find_instruction_key, mas só quando é seguro: se existir um FACTO
+    com o mesmo nome (por exemplo, a chave "nome"), não se mexe, para
+    apagar ou consultar o facto e não a regra.
+    """
+
+    found = find_instruction_key(memories, key)
+
+    if found is None:
+        return None
+
+    wanted = _slug(key)
+
+    for category, stored_key, _value in memories:
+
+        if not is_instruction_category(category) and _slug(stored_key) == wanted:
+            return None
+
+    return found
 
 
 def select_instructions(

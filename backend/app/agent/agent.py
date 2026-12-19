@@ -6,9 +6,11 @@ from collections.abc import AsyncIterator, Mapping
 from app.memory.instructions import (
     INSTRUCTIONS_CATEGORY,
     build_instruction_block,
+    find_instruction_key,
     instruction_key,
     is_instruction_category,
     looks_like_instruction,
+    resolve_instruction_key,
 )
 
 
@@ -76,10 +78,22 @@ NUDGE_MISSED_INSTRUCTION = (
     "instrução permanente, responde normalmente."
 )
 
+# O utilizador pediu para esquecer/apagar e o modelo nem tentou
+NUDGE_MISSED_DELETE = (
+    "[Aviso do sistema] O utilizador pediu para esquecer ou apagar "
+    "alguma coisa, mas não chamaste a ferramenta, por isso nada foi "
+    "apagado. Se for uma informação ou uma regra da memória, chama agora "
+    "a ferramenta memory com action=delete e a key certa (se não a "
+    "souberes, usa primeiro action=search). Só dizes que apagaste depois "
+    "de a ferramenta confirmar. Se o pedido não for sobre a memória, "
+    "responde normalmente."
+)
+
 NUDGES = {
     "leaked": NUDGE_LEAKED,
     "skipped_memory": NUDGE_SKIPPED_MEMORY,
     "missed_instruction": NUDGE_MISSED_INSTRUCTION,
+    "missed_delete": NUDGE_MISSED_DELETE,
 }
 
 # Resposta quando o modelo insiste em "guardar" sem chamar a ferramenta
@@ -94,8 +108,12 @@ INSTRUCTION_NOT_SAVED_NOTE = (
     "vale para esta conversa. Diz-me outra vez se quiseres que fique guardado.)"
 )
 
-# Confirmação que a ferramenta de memória devolve ao guardar
+# Juntada à resposta quando o modelo disse que apagou sem sequer tentar
+DELETE_NOT_DONE_NOTE = "\n\n(Nota: não apaguei nada da memória.)"
+
+# Confirmações que a ferramenta de memória devolve
 SAVE_CONFIRMATION = "Memória guardada com sucesso"
+DELETE_CONFIRMATION = "Memória apagada com sucesso"
 
 # Palavras (sem acentos) que indicam intenção de apagar
 _DELETE_INTENT = re.compile(
@@ -254,6 +272,10 @@ class Agent:
         # A ferramenta de memória foi usada neste pedido?
         used_memory = False
 
+        # O modelo tentou apagar da memória? E conseguiu?
+        delete_attempted = False
+        deleted_ok = False
+
         used_tool = False
 
         # Quando o modelo repete uma ferramenta, a ronda seguinte
@@ -332,6 +354,8 @@ class Agent:
                     used_memory,
                     saved_ok,
                     saved_instruction,
+                    wants_delete,
+                    delete_attempted,
                 )
 
                 if (
@@ -383,6 +407,15 @@ class Agent:
                     # Foi avisado e a regra continua sem ficar guardada:
                     # o utilizador tem de saber que só vale agora.
                     content = f"{content}{INSTRUCTION_NOT_SAVED_NOTE}"
+
+                if (
+                    "missed_delete" in corrected
+                    and not delete_attempted
+                ):
+
+                    # Foi avisado e continua sem tentar apagar: se a
+                    # resposta diz "feito", o utilizador tem de saber.
+                    content = f"{content}{DELETE_NOT_DONE_NOTE}"
 
                 yield {
                     "type": "done",
@@ -563,6 +596,13 @@ class Agent:
 
                     used_memory = True
 
+                    if self._is_delete(name, arguments):
+
+                        delete_attempted = True
+
+                        if ok and result.startswith(DELETE_CONFIRMATION):
+                            deleted_ok = True
+
                     if ok and result.startswith(SAVE_CONFIRMATION):
 
                         saved_ok = True
@@ -571,6 +611,9 @@ class Agent:
                             arguments.get("category")
                         ):
                             saved_instruction = True
+
+                # O cartão só diz "feito" se a ferramenta o confirmou
+                ok = self._succeeded(name, arguments, result, ok)
 
                 _debug("TOOL RESPONSE", result)
 
@@ -612,40 +655,47 @@ class Agent:
     # AUXILIARES
     # =====================================================
 
-    def _instruction_block(self) -> str:
+    def _memories(self) -> list:
 
         """
-        Instruções permanentes guardadas na memória, em texto para o
-        prompt. Se a memória falhar, o JARVIS continua sem elas.
+        Memórias guardadas (categoria, chave, valor). Se a memória
+        falhar, devolve uma lista vazia e o JARVIS continua sem elas.
         """
 
         getter = getattr(self.memory, "get_all_memories", None)
 
         if getter is None:
-            return ""
+            return []
 
         try:
-            return build_instruction_block(getter())
+            return list(getter())
 
         except Exception as error:
 
-            _debug("ERRO NAS INSTRUÇÕES", str(error))
+            _debug("ERRO NA MEMÓRIA", str(error))
 
-            return ""
+            return []
 
-    @staticmethod
-    def _normalize_instruction(name, arguments: dict) -> dict:
+    def _instruction_block(self) -> str:
+
+        """Instruções permanentes guardadas, em texto para o prompt."""
+
+        return build_instruction_block(self._memories())
+
+    def _normalize_instruction(self, name, arguments: dict) -> dict:
 
         """
-        Quando a chamada é para a categoria das instruções, garante a
-        categoria certa (com acentos) e a chave com prefixo. Assim uma
-        instrução nunca substitui um facto (por exemplo, o 'nome').
+        Mantém as instruções arrumadas:
+
+        - ao guardar, garante a categoria certa (com acentos) e a chave
+          com prefixo, para uma instrução nunca substituir um facto
+          (por exemplo, o 'nome');
+        - ao consultar ou apagar, acha a instrução pelo nome que o modelo
+          usou ("tratamento", "regra do tratamento"...), mesmo que ele não
+          indique a categoria, a não ser que exista um facto com esse nome.
         """
 
         if name != "memory":
-            return arguments
-
-        if not is_instruction_category(arguments.get("category")):
             return arguments
 
         action = str(arguments.get("action", "")).strip().lower()
@@ -653,16 +703,71 @@ class Agent:
         if action not in ("save", "get", "delete"):
             return arguments
 
-        fixed = dict(arguments)
+        key = arguments.get("key")
 
-        fixed["category"] = INSTRUCTIONS_CATEGORY
+        # Chamada para a categoria das instruções
+        if is_instruction_category(arguments.get("category")):
 
-        if fixed.get("key"):
-            fixed["key"] = instruction_key(fixed["key"])
-        elif action == "save":
-            fixed["key"] = instruction_key("geral")
+            fixed = dict(arguments)
 
-        return fixed
+            fixed["category"] = INSTRUCTIONS_CATEGORY
+
+            if key:
+
+                found = (
+                    find_instruction_key(self._memories(), key)
+                    if action != "save"
+                    else None
+                )
+
+                fixed["key"] = found or instruction_key(key)
+
+            elif action == "save":
+
+                fixed["key"] = instruction_key("geral")
+
+            return fixed
+
+        # Consultar ou apagar sem indicar a categoria das instruções
+        if action in ("get", "delete") and key:
+
+            found = resolve_instruction_key(self._memories(), key)
+
+            if found:
+
+                fixed = dict(arguments)
+
+                fixed["category"] = INSTRUCTIONS_CATEGORY
+                fixed["key"] = found
+
+                return fixed
+
+        return arguments
+
+    @staticmethod
+    def _succeeded(name, arguments, result: str, ok: bool) -> bool:
+
+        """
+        A ferramenta fez mesmo o que foi pedido? ("ok" só quer dizer que
+        não houve erro: apagar uma memória que não existe devolve texto,
+        mas não apagou nada.)
+        """
+
+        if not ok:
+            return False
+
+        if name != "memory" or not isinstance(arguments, Mapping):
+            return True
+
+        action = str(arguments.get("action", "")).strip().lower()
+
+        if action == "save":
+            return result.startswith(SAVE_CONFIRMATION)
+
+        if action == "delete":
+            return result.startswith(DELETE_CONFIRMATION)
+
+        return True
 
     @staticmethod
     def _looks_leaked(content: str) -> bool:
@@ -677,7 +782,9 @@ class Agent:
         content: str,
         used_memory: bool,
         saved_ok: bool,
-        saved_instruction: bool = False
+        saved_instruction: bool = False,
+        wants_delete: bool = False,
+        delete_attempted: bool = False
     ):
 
         """
@@ -688,6 +795,8 @@ class Agent:
         missed_instruction  o utilizador deu uma regra permanente
                             ("a partir de agora...") e nada ficou guardado
                             na categoria das instruções
+        missed_delete       o utilizador pediu para esquecer/apagar e o
+                            modelo nem chamou a ferramenta
         skipped_memory      respondeu "não tenho" a uma pergunta sobre o
                             utilizador sem consultar a memória
         """
@@ -697,6 +806,9 @@ class Agent:
 
         if not saved_instruction and looks_like_instruction(message):
             return "missed_instruction"
+
+        if wants_delete and not delete_attempted:
+            return "missed_delete"
 
         if (
             not used_memory

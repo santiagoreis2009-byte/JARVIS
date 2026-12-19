@@ -10,6 +10,7 @@ import ChatInput from "../components/ChatInput";
 import MemoryPanel from "../components/MemoryPanel";
 import HistoryPanel from "../components/HistoryPanel";
 import GestureControl from "../components/GestureControl";
+import HoloDesk from "../components/HoloDesk";
 
 import { useChat } from "../hooks/useChat";
 import { useBackendStatus } from "../hooks/useBackendStatus";
@@ -27,6 +28,7 @@ function Home() {
   const [view, setView] = useState<View>("chat");
   const [showWidgets, setShowWidgets] = useState(true);
   const [gesturesOn, setGesturesOn] = useState(false);
+  const [holo, setHolo] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
 
   const restoredRef = useRef(false);
@@ -50,6 +52,45 @@ function Home() {
         // Backend desligado ou sem conversa: fica o ecrã inicial
       });
   }, [restore]);
+
+  // Modo holo: entra e sai do ecrã inteiro do browser. Se o browser
+  // não deixar, o modo holo funciona na mesma, dentro da janela.
+  useEffect(() => {
+    if (holo) {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {
+          // Sem ecrã inteiro: fica em janela
+        });
+      }
+    } else if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {
+        // Já tinha saído
+      });
+    }
+  }, [holo]);
+
+  // Sair do modo holo: com Esc, ou quando o browser sai do ecrã inteiro
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setHolo(false);
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setHolo(false);
+      }
+    };
+
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
 
   const hasStarted = messages.length > 0;
 
@@ -107,7 +148,10 @@ function Home() {
 
   // Deslizar para a esquerda avança para a vista seguinte (como num
   // telemóvel); para a direita, volta atrás. Não dá a volta nas pontas.
+  // No modo holo não há vistas, por isso os deslizes não fazem nada.
   function handleSwipe(direction: SwipeDirection) {
+    if (holo) return;
+
     setView((current) => {
       const index = VIEW_ORDER.indexOf(current);
       const next = direction === "left" ? index + 1 : index - 1;
@@ -120,58 +164,72 @@ function Home() {
     <>
       <Background state={orbState} />
 
-      <div className="app">
-        <Sidebar
+      {holo ? (
+        <HoloDesk
+          messages={messages}
+          isLoading={isLoading}
           orbState={orbState}
-          disabled={isLoading}
-          view={view}
-          showWidgets={showWidgets}
-          gesturesOn={gesturesOn}
-          onViewChange={setView}
-          onToggleWidgets={() => setShowWidgets((value) => !value)}
-          onToggleGestures={() => setGesturesOn((value) => !value)}
-          onNewChat={startNewChat}
-          onSend={sendMessage}
-          onPrefill={prefill}
+          status={status}
+          llm={llm}
+          latency={latency}
+          onSend={send}
+          onClose={() => setHolo(false)}
         />
+      ) : (
+        <div className="app">
+          <Sidebar
+            orbState={orbState}
+            disabled={isLoading}
+            view={view}
+            showWidgets={showWidgets}
+            gesturesOn={gesturesOn}
+            onViewChange={setView}
+            onToggleWidgets={() => setShowWidgets((value) => !value)}
+            onToggleGestures={() => setGesturesOn((value) => !value)}
+            onEnterHolo={() => setHolo(true)}
+            onNewChat={startNewChat}
+            onSend={sendMessage}
+            onPrefill={prefill}
+          />
 
-        <div className="main">
-          <Header status={status} llm={llm} isThinking={isLoading} />
+          <div className="main">
+            <Header status={status} llm={llm} isThinking={isLoading} />
 
-          {view === "memory" ? (
-            <MemoryPanel />
-          ) : view === "history" ? (
-            <HistoryPanel
-              disabled={isLoading}
-              onOpen={openFromHistory}
-              onDeletedActive={() => load([])}
-            />
-          ) : hasStarted ? (
-            <ChatWindow messages={messages} isLoading={isLoading} />
-          ) : (
-            <Hero status={status} state={orbState} issue={issue} />
-          )}
+            {view === "memory" ? (
+              <MemoryPanel />
+            ) : view === "history" ? (
+              <HistoryPanel
+                disabled={isLoading}
+                onOpen={openFromHistory}
+                onDeletedActive={() => load([])}
+              />
+            ) : hasStarted ? (
+              <ChatWindow messages={messages} isLoading={isLoading} />
+            ) : (
+              <Hero status={status} state={orbState} issue={issue} />
+            )}
 
-          {view === "chat" && (
-            <ChatInput
-              key={draft?.nonce ?? 0}
-              draft={draft}
-              onSend={send}
-              disabled={isLoading}
+            {view === "chat" && (
+              <ChatInput
+                key={draft?.nonce ?? 0}
+                draft={draft}
+                onSend={send}
+                disabled={isLoading}
+              />
+            )}
+          </div>
+
+          {showWidgets && (
+            <Widgets
+              status={status}
+              llm={llm}
+              latency={latency}
+              orbState={orbState}
+              messageCount={sentCount}
             />
           )}
         </div>
-
-        {showWidgets && (
-          <Widgets
-            status={status}
-            llm={llm}
-            latency={latency}
-            orbState={orbState}
-            messageCount={sentCount}
-          />
-        )}
-      </div>
+      )}
 
       {gesturesOn && (
         <GestureControl

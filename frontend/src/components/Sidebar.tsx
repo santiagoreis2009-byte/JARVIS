@@ -13,6 +13,7 @@ type SidebarProps = {
   onViewChange: (view: View) => void;
   onToggleWidgets: () => void;
   onToggleGestures: () => void;
+  onEnterHolo: () => void;
   onNewChat: () => void;
   onSend: (text: string) => void;
   onPrefill: (text: string) => void;
@@ -45,6 +46,7 @@ function Sidebar({
   onViewChange,
   onToggleWidgets,
   onToggleGestures,
+  onEnterHolo,
   onNewChat,
   onSend,
   onPrefill,
@@ -126,6 +128,16 @@ function Sidebar({
       </button>
 
       <div className="side-spacer" />
+
+      <button className="side-item" onClick={onEnterHolo}>
+        <Icon>
+          <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+          <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+          <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+          <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+        </Icon>
+        Modo holo
+      </button>
 
       <button
         className={`side-item side-toggle${gesturesOn ? " on" : ""}`}

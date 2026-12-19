@@ -1,0 +1,290 @@
+/* =========================================================
+   MODO HOLO (ECRÃ INTEIRO)
+   ========================================================= */
+
+.holo {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: minmax(220px, 290px) minmax(0, 1fr) minmax(220px, 290px);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 16px 24px;
+  padding: 18px 28px 12px;
+  /* Escurece as bordas e deixa o fundo animado ver-se ao centro */
+  background: radial-gradient(
+    ellipse at 50% 42%,
+    transparent 30%,
+    rgba(1, 3, 8, 0.7) 100%
+  );
+  animation: holo-in 0.5s ease-out;
+}
+
+.holo-top {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.holo-title {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.4em;
+  line-height: 1.2;
+  background: var(--grad);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 6s ease-in-out infinite alternate;
+}
+
+.holo-sub {
+  margin: 3px 0 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.holo-top-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.holo-exit {
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(8, 16, 28, 0.7);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
+}
+
+.holo-exit:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.12);
+}
+
+/* Painéis laterais */
+
+.holo-side {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  padding-top: 8px;
+}
+
+.holo-panel {
+  position: relative;
+  padding: 16px 16px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: linear-gradient(
+    180deg,
+    rgba(12, 22, 38, 0.72),
+    rgba(6, 12, 22, 0.72)
+  );
+  backdrop-filter: blur(6px);
+  animation: rise 0.5s ease-out both;
+}
+
+.holo-panel::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 16px;
+  width: 36px;
+  height: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+}
+
+.holo-panel-title {
+  margin: 0 0 12px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.holo-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+/* Barras de utilização */
+
+.holo-meter {
+  padding: 8px 0 10px;
+  border-bottom: 1px solid rgba(80, 170, 255, 0.08);
+}
+
+.holo-meter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.holo-meter-value {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-align: right;
+  color: var(--text);
+}
+
+.holo-meter-track {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(80, 170, 255, 0.12);
+  overflow: hidden;
+}
+
+.holo-meter-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--blue), var(--accent));
+  transition:
+    width 0.6s ease,
+    background 0.3s;
+}
+
+.holo-meter.warm .holo-meter-fill {
+  background: var(--warm);
+}
+
+.holo-meter.hot .holo-meter-fill {
+  background: var(--danger);
+}
+
+.holo-meter.hot .holo-meter-value {
+  color: var(--danger);
+}
+
+/* Centro: orbe grande */
+
+.holo-center {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+
+.holo-center .jv-orb-hero {
+  --size: clamp(220px, 46vh, 520px);
+}
+
+.holo-state {
+  margin: 0;
+  padding-left: 0.4em;
+  font-family: var(--mono);
+  font-size: 14px;
+  letter-spacing: 0.4em;
+  text-transform: uppercase;
+  color: var(--warm);
+}
+
+.holo-state.thinking,
+.holo-state.responding {
+  color: var(--accent);
+}
+
+.holo-state.offline {
+  color: var(--danger);
+}
+
+/* Parte de baixo: última troca de mensagens e campo de escrita */
+
+.holo-bottom {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+}
+
+.holo-tail {
+  display: flex;
+  flex-direction: column;
+  max-height: 26vh;
+  margin-bottom: 4px;
+}
+
+.holo-tail .chat-window {
+  padding: 6px 4px;
+}
+
+.holo-hint {
+  margin: 0 0 6px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.holo-bottom .composer {
+  padding-left: 0;
+  padding-right: 0;
+  padding-bottom: 8px;
+}
+
+@keyframes holo-in {
+  from {
+    opacity: 0;
+    transform: scale(1.015);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Janelas estreitas: só o orbe e a conversa */
+@media (max-width: 1000px) {
+  .holo {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px 16px 8px;
+  }
+
+  .holo-side {
+    display: none;
+  }
+}
+
+/* Janelas baixas */
+@media (max-height: 700px) {
+  .holo-center .jv-orb-hero {
+    --size: clamp(160px, 38vh, 360px);
+  }
+
+  .holo-tail {
+    max-height: 20vh;
+  }
+}
