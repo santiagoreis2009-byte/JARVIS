@@ -2,11 +2,21 @@ import { useCallback, useEffect, useState } from "react";
 import { useRecorder } from "../hooks/useRecorder";
 import { useSpeaker, useVoices } from "../hooks/useSpeaker";
 import { useVoiceFx } from "../hooks/useVoiceFx";
-import { fetchVoiceStatus, warmupVoice } from "../services/voice";
-import type { VoiceStatus } from "../services/voice";
+import {
+  fetchTtsStatus,
+  fetchVoiceStatus,
+  warmupVoice,
+} from "../services/voice";
+import type { TtsStatus, VoiceStatus } from "../services/voice";
 import type { Message } from "../types";
 import type { VoiceActivity } from "../voice/activity";
-import { isSpeechSupported, pickVoice } from "../voice/speech";
+import {
+  DEFAULT_RATE,
+  isNaturalVoice,
+  isSpeechSupported,
+  pickVoice,
+  speakSample,
+} from "../voice/speech";
 import "./VoiceDock.css";
 import "./VoiceFx.css";
 
@@ -20,6 +30,12 @@ type VoiceDockProps = {
 
 const SPEAK_KEY = "jarvis.voice.speak";
 const VOICE_KEY = "jarvis.voice.uri";
+const RATE_KEY = "jarvis.voice.rate";
+
+const MIN_RATE = 0.7;
+const MAX_RATE = 1.5;
+
+const TEST_PHRASE = "Boas, Sr. Reis! Como posso ajudar-te hoje?";
 
 function readStored(key: string): string | null {
   try {
@@ -37,6 +53,21 @@ function writeStored(key: string, value: string) {
   }
 }
 
+function readRate(): number {
+  const saved = parseFloat(readStored(RATE_KEY) ?? "");
+
+  if (!Number.isFinite(saved)) return DEFAULT_RATE;
+
+  return Math.min(MAX_RATE, Math.max(MIN_RATE, saved));
+}
+
+// pt-PT primeiro, depois as vozes naturais
+function voiceRank(voice: SpeechSynthesisVoice): number {
+  const lang = voice.lang.toLowerCase().replace("_", "-");
+
+  return (lang.startsWith("pt-pt") ? 0 : 2) + (isNaturalVoice(voice) ? 0 : 1);
+}
+
 function VoiceDock({
   messages,
   isLoading,
@@ -49,12 +80,14 @@ function VoiceDock({
   const [voiceURI, setVoiceURI] = useState(
     () => readStored(VOICE_KEY) ?? "",
   );
+  const [rate, setRate] = useState(readRate);
   const [open, setOpen] = useState(false);
   const [backend, setBackend] = useState<VoiceStatus | null>(null);
+  const [tts, setTts] = useState<TtsStatus | null>(null);
   const [error, setError] = useState("");
 
   const voices = useVoices();
-  const speaker = useSpeaker(messages, speakOn, voiceURI);
+  const speaker = useSpeaker(messages, speakOn, voiceURI, rate);
 
   // Ao abrir: vê se o reconhecimento de voz está pronto e, se estiver
   // instalado, começa a carregá-lo em segundo plano
@@ -71,10 +104,17 @@ function VoiceDock({
       }
     });
 
+    // A voz do JARVIS vem do backend (se estiver instalada)
+    fetchTtsStatus().then((status) => {
+      if (alive) setTts(status);
+    });
+
     return () => {
       alive = false;
     };
   }, []);
+
+  const serverVoice = tts?.installed === true;
 
   const handleText = useCallback(
     (text: string) => {
@@ -143,12 +183,23 @@ function VoiceDock({
   const ptVoices = voices.filter((voice) =>
     voice.lang.toLowerCase().startsWith("pt"),
   );
-  const listed = ptVoices.length > 0 ? ptVoices : voices;
+  const listed = [...(ptVoices.length > 0 ? ptVoices : voices)].sort(
+    (a, b) => voiceRank(a) - voiceRank(b) || a.name.localeCompare(b.name),
+  );
   const current = pickVoice(voices, voiceURI);
+  const hasNatural = listed.some(isNaturalVoice);
 
   function chooseVoice(uri: string) {
     setVoiceURI(uri);
     writeStored(VOICE_KEY, uri);
+
+    // Ouve-se logo a voz escolhida
+    speakSample({ voiceURI: uri, rate }, TEST_PHRASE);
+  }
+
+  function chooseRate(value: number) {
+    setRate(value);
+    writeStored(RATE_KEY, String(value));
   }
 
   function toggleSpeak() {
@@ -169,6 +220,14 @@ function VoiceDock({
     <div className="voice-dock">
       {open && (
         <div className="voice-panel">
+          {serverVoice ? (
+            <div className="voice-field">
+              <span>Voz do JARVIS</span>
+              <span>
+                {tts?.voice} · {tts?.engine === "edge" ? "online" : "local"}
+              </span>
+            </div>
+          ) : (
           <label className="voice-field">
             <span>Voz do JARVIS</span>
 
@@ -181,16 +240,46 @@ function VoiceDock({
 
               {listed.map((voice) => (
                 <option key={voice.voiceURI} value={voice.voiceURI}>
-                  {voice.name} ({voice.lang})
+                  {voice.name}
+                  {isNaturalVoice(voice) ? " · natural" : ""} ({voice.lang})
                 </option>
               ))}
             </select>
           </label>
+          )}
+
+          <label className="voice-field">
+            <span>Velocidade: {rate.toFixed(2)}×</span>
+
+            <input
+              type="range"
+              min={MIN_RATE}
+              max={MAX_RATE}
+              step={0.05}
+              value={rate}
+              onChange={(event) => chooseRate(Number(event.target.value))}
+            />
+          </label>
+
+          {!serverVoice && tts !== null && tts.error && (
+            <span className="voice-field">
+              <span>Voz do servidor: {tts.error}</span>
+            </span>
+          )}
+
+          {!serverVoice && listed.length > 0 && !hasNatural && (
+            <span className="voice-field">
+              <span>
+                Sem vozes naturais neste navegador. No Microsoft Edge há
+                vozes portuguesas bem melhores (Duarte, Raquel).
+              </span>
+            </span>
+          )}
 
           <button
             type="button"
             className="voice-test"
-            onClick={() => speaker.say("Olá, sou o Jarvis. Esta é a minha voz.")}
+            onClick={() => speaker.say(TEST_PHRASE)}
           >
             Testar voz
           </button>

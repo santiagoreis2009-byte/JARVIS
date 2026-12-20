@@ -3,6 +3,10 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 
 from app.voice import stt
+from fastapi import Response
+from pydantic import BaseModel
+
+from app.voice import tts
 
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
@@ -66,3 +70,35 @@ async def voice_transcribe(request: Request):
             status_code=500,
             detail=f"Erro a transcrever o áudio: {error}",
         )
+class TtsRequest(BaseModel):
+    text: str
+    rate: float = 1.0
+
+
+@router.get("/tts/status")
+async def tts_status():
+
+    """A voz do JARVIS está instalada e carregada?"""
+
+    tts.warmup_async()
+
+    return tts.status()
+
+
+@router.post("/tts")
+async def voice_tts(request: TtsRequest):
+
+    """Recebe texto e devolve áudio."""
+
+    if not request.text.strip():
+        raise HTTPException(status_code=400, detail="Texto vazio.")
+
+    try:
+
+        audio, mime = await tts.synthesize(request.text, request.rate)
+
+    except tts.TtsUnavailable as error:
+
+        raise HTTPException(status_code=503, detail=str(error))
+
+    return Response(content=audio, media_type=mime)

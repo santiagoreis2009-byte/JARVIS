@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+
 import type { Message } from "../types";
 import {
+  DEFAULT_RATE,
+  MAX_SPOKEN_CHARS,
+  beginSpeech,
   cancelSpeech,
   isSpeechSupported,
-  speakChunks,
+  pushSpeech,
   speechChunks,
   speechText,
+  takeSpeakable,
+  type SpeechOptions,
 } from "../voice/speech";
 
-// Vozes instaladas no sistema/browser (a lista chega de forma assíncrona)
 export function useVoices(): SpeechSynthesisVoice[] {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>(() =>
     isSpeechSupported() ? window.speechSynthesis.getVoices() : [],
@@ -28,56 +33,127 @@ export function useVoices(): SpeechSynthesisVoice[] {
   return voices;
 }
 
-// Fala cada resposta do JARVIS quando fica completa.
-// Só fala respostas que viu a serem escritas: ao abrir uma conversa
-// antiga do histórico não se põe a ler tudo.
+// Estado de uma resposta que está a ser lida enquanto chega
+type Live = {
+  cursor: number; // até onde do texto bruto já foi entregue à voz
+  spoken: number; // caracteres já falados (para o limite por resposta)
+  begun: boolean; // já começou uma fala para esta resposta?
+  head: string; // início do que foi falado (deteta texto reposto)
+};
+
 export function useSpeaker(
   messages: Message[],
   enabled: boolean,
   voiceURI: string,
+  rate: number = DEFAULT_RATE,
 ) {
   const [speaking, setSpeaking] = useState(false);
 
-  const watching = useRef(new Set<string>());
-  const voiceRef = useRef(voiceURI);
+  const live = useRef(new Map<string, Live>());
+  const optsRef = useRef<SpeechOptions>({ voiceURI, rate });
 
   useEffect(() => {
-    voiceRef.current = voiceURI;
-  }, [voiceURI]);
+    optsRef.current = { voiceURI, rate };
+  }, [voiceURI, rate]);
 
   const stop = useCallback(() => {
     cancelSpeech();
   }, []);
 
+  // Ler um texto completo (ex.: botão "ouvir outra vez")
   const say = useCallback((markdown: string) => {
     const chunks = speechChunks(speechText(markdown));
 
     if (chunks.length === 0) return;
 
-    setSpeaking(true);
+    beginSpeech(optsRef.current, setSpeaking);
+    pushSpeech(chunks);
+  }, []);
 
-    speakChunks(chunks, voiceRef.current, () => setSpeaking(false));
+  // Entrega à voz o que já se pode ler de uma resposta
+  const feed = useCallback((message: Message, state: Live, final: boolean) => {
+    const text = message.text;
+
+    // O texto foi reposto ("reset") ou trocado: recomeça do zero
+    if (
+      state.cursor > text.length ||
+      (state.head !== "" && !text.startsWith(state.head))
+    ) {
+      cancelSpeech();
+
+      state.cursor = 0;
+      state.spoken = 0;
+      state.begun = false;
+      state.head = "";
+    }
+
+    const take = takeSpeakable(text, state.cursor, final);
+
+    if (take.cursor === state.cursor) return;
+
+    state.cursor = take.cursor;
+
+    if (state.head === "") {
+      state.head = text.slice(0, Math.min(24, take.cursor));
+    }
+
+    const remaining = MAX_SPOKEN_CHARS - state.spoken;
+
+    if (remaining <= 0) return;
+
+    const spoken = speechText(take.speech, remaining);
+    const chunks = speechChunks(spoken);
+
+    if (chunks.length === 0) return;
+
+    state.spoken += spoken.length;
+
+    if (!state.begun) {
+      state.begun = true;
+      beginSpeech(optsRef.current, setSpeaking);
+    }
+
+    pushSpeech(chunks);
   }, []);
 
   useEffect(() => {
     for (const message of messages) {
       if (message.sender !== "jarvis") continue;
 
+      let state = live.current.get(message.id);
+
       if (message.pending) {
         // Resposta nova a caminho: cala a anterior
-        if (!watching.current.has(message.id)) {
-          watching.current.add(message.id);
+        if (!state) {
           cancelSpeech();
+
+          state = { cursor: 0, spoken: 0, begun: false, head: "" };
+          live.current.set(message.id, state);
+        }
+
+        if (enabled && !message.isError) {
+          // Vai lendo cada frase assim que fica completa
+          feed(message, state, false);
+        } else {
+          // Voz desligada: não se lê o que passou
+          state.cursor = message.text.length;
         }
 
         continue;
       }
 
-      if (watching.current.delete(message.id) && enabled && !message.isError) {
-        say(message.text);
+      if (state) {
+        live.current.delete(message.id);
+
+        if (message.isError) {
+          cancelSpeech();
+        } else if (enabled) {
+          // Fim da resposta: lê o que faltava
+          feed(message, state, true);
+        }
       }
     }
-  }, [messages, enabled, say]);
+  }, [messages, enabled, feed]);
 
   // Ao sair do ecrã, cala-se
   useEffect(() => cancelSpeech, []);

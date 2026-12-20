@@ -63,3 +63,48 @@ export async function transcribeAudio(
 
   return data.text.trim();
 }
+// Acrescentos para frontend/src/services/voice.ts
+// Cola isto no fim do ficheiro (o API_URL já lá está importado).
+
+export type TtsStatus = {
+  installed: boolean;
+  engine: string;
+  voice: string;
+  loaded: boolean;
+  loading: boolean;
+  error: string | null;
+};
+
+export async function fetchTtsStatus(): Promise<TtsStatus | null> {
+  try {
+    const response = await fetch(`${API_URL}/api/voice/tts/status`);
+
+    if (!response.ok) {
+      return null;
+    }
+
+    return (await response.json()) as TtsStatus;
+  } catch {
+    return null;
+  }
+}
+
+// Texto -> áudio (WAV ou MP3, conforme o motor do backend)
+export async function synthesizeSpeech(
+  text: string,
+  rate: number,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const response = await fetch(`${API_URL}/api/voice/tts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, rate }),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(`Erro da voz (${response.status})`);
+  }
+
+  return await response.blob();
+}
