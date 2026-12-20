@@ -17,6 +17,7 @@ import { useBackendStatus } from "../hooks/useBackendStatus";
 import { fetchConversations, loadConversation } from "../services/api";
 import type { SwipeDirection } from "../gestures/twoHands";
 import type { Draft, Issue, OrbState, View } from "../types";
+import type { VoiceActivity } from "../voice/activity";
 
 // Ordem das vistas para os deslizes com a mão
 const VIEW_ORDER: View[] = ["chat", "history", "memory"];
@@ -30,6 +31,7 @@ function Home() {
   const [gesturesOn, setGesturesOn] = useState(false);
   const [holo, setHolo] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [voice, setVoice] = useState<VoiceActivity>("idle");
 
   const restoredRef = useRef(false);
 
@@ -117,6 +119,13 @@ function Home() {
     orbState = "responding";
   } else if (issue !== "none") {
     orbState = "offline";
+  }
+
+  // A voz tem prioridade: a orbe "fala" enquanto o JARVIS fala
+  if (voice === "speaking") {
+    orbState = "responding";
+  } else if (voice === "transcribing") {
+    orbState = "thinking";
   }
 
   // Os atalhos levam sempre para a conversa
@@ -228,9 +237,16 @@ function Home() {
               messageCount={sentCount}
             />
           )}
-        <VoiceDock messages={messages} isLoading={isLoading} onSend={sendMessage} />
         </div>
       )}
+
+      {/* Fora do ternário: a voz funciona no modo normal e no holo */}
+      <VoiceDock
+        messages={messages}
+        isLoading={isLoading}
+        onSend={sendMessage}
+        onActivity={setVoice}
+      />
 
       {gesturesOn && (
         <GestureControl

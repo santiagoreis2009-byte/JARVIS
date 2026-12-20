@@ -201,15 +201,30 @@ def transcribe_bytes(data: bytes, content_type: str = "") -> dict:
         with handle:
             handle.write(data)
 
-        segments, info = model.transcribe(
-            handle.name,
-            language=LANGUAGE or None,
-            beam_size=3,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 500},
-            condition_on_previous_text=False,
-            initial_prompt=PROMPT,
-        )
+        try:
+
+            segments, info = model.transcribe(
+                handle.name,
+                language=LANGUAGE or None,
+                beam_size=3,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 500},
+                condition_on_previous_text=False,
+                initial_prompt=PROMPT,
+            )
+
+        except TypeError as error:
+
+            # O PyAV 19 mudou a API que o faster-whisper usa
+            if "metadata_errors" in str(error):
+
+                raise SttUnavailable(
+                    "O PyAV instalado é demasiado recente para o "
+                    'faster-whisper. Corre: pip install "av<19" '
+                    "e reinicia o backend."
+                )
+
+            raise
 
         parts = []
 
