@@ -11,7 +11,7 @@ import MemoryPanel from "../components/MemoryPanel";
 import HistoryPanel from "../components/HistoryPanel";
 import GestureControl from "../components/GestureControl";
 import HoloDesk from "../components/HoloDesk";
-
+import VoiceDock from "../components/VoiceDock";
 import { useChat } from "../hooks/useChat";
 import { useBackendStatus } from "../hooks/useBackendStatus";
 import { fetchConversations, loadConversation } from "../services/api";
@@ -228,6 +228,7 @@ function Home() {
               messageCount={sentCount}
             />
           )}
+        <VoiceDock messages={messages} isLoading={isLoading} onSend={sendMessage} />
         </div>
       )}
 

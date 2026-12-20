@@ -6,7 +6,7 @@ memória híbrida e, se houver, as notas do Obsidian relevantes.
 import os
 
 from .router import looks_personal
-from .vault import Vault, plain
+from .vault import Vault, normalize_title, plain
 
 
 MAX_HITS = 3
@@ -25,7 +25,10 @@ RULES = (
     "(action=search) antes de dizer que não sabes.\n"
     "- Se o utilizador pedir para documentar, registar ou guardar "
     "conhecimento, usa knowledge (action=save) com título e conteúdo "
-    "completo."
+    "completo.\n"
+    "- Os títulos das notas são curtos e nomeiam o tema (por exemplo "
+    "«Ollama»), nunca perguntas (nunca «O que é o Ollama»). Para "
+    "acrescentar a uma nota que já existe usa action=append."
 )
 
 
@@ -39,7 +42,7 @@ def _mentioned_titles(vault, message) -> list[str]:
 
     for title in vault.titles():
 
-        name = plain(title)
+        name = plain(normalize_title(title))
 
         if len(name) >= 3 and f" {name} " in padded and title not in found:
             found.append(title)

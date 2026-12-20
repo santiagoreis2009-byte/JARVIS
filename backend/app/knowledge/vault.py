@@ -77,6 +77,26 @@ def clean_name(text) -> str:
 
     return re.sub(r"\s+", " ", text).strip(" .")[:120]
 
+_QUESTION_PREFIX = re.compile(
+    r"^(?:o que (?:é|e|são|sao)|que (?:é|e)|como funciona|sobre|"
+    r"explicação d[oa]s?|explicacao d[oa]s?|"
+    r"documentação d[oa]s?|documentacao d[oa]s?)\s+"
+    r"(?:(?:o|a|os|as|um|uma)\s+)?",
+    re.I,
+)
+
+
+def normalize_title(text) -> str:
+
+    """
+    Título curto que nomeia o tema: "O que é o Ollama?" -> "Ollama".
+    """
+
+    name = clean_name(text)
+
+    short = _QUESTION_PREFIX.sub("", name).strip()
+
+    return short or name 
 
 def clean_tag(text) -> str:
 
@@ -391,15 +411,65 @@ class Vault:
 
     def locate(self, title):
 
+        """Nota com esse título (ignora prefixos como 'O que é')."""
+
         wanted = plain(title)
 
         if not wanted:
             return None
 
+        wanted_short = plain(normalize_title(title))
+
+        candidate = None
+
         for path in self.iter_notes():
 
             if plain(path.stem) == wanted:
                 return path
+
+            if (
+                candidate is None
+                and plain(normalize_title(path.stem)) == wanted_short
+            ):
+                candidate = path
+
+        return candidate
+
+    def find(self, title):
+
+        """
+        Como locate, mas também aceita um nome contido no título da
+        nota (se for só uma). Várias possibilidades: pede o título exato.
+        """
+
+        path = self.locate(title)
+
+        if path is not None:
+            return path
+
+        wanted = plain(normalize_title(title))
+
+        if len(wanted) < 3:
+            return None
+
+        padded = f" {wanted} "
+
+        candidates = [
+            note for note in self.iter_notes()
+            if padded in f" {plain(normalize_title(note.stem))} "
+        ]
+
+        if len(candidates) == 1:
+            return candidates[0]
+
+        if len(candidates) > 1:
+
+            names = ", ".join(f"«{note.stem}»" for note in candidates[:5])
+
+            raise VaultError(
+                f"Há várias notas com esse nome: {names}. "
+                "Indica o título exato."
+            )
 
         return None
 
@@ -523,7 +593,7 @@ class Vault:
 
     def save(self, title, content, category=None, tags=None, links=None):
 
-        name = clean_name(title)
+        name = normalize_title(title)
 
         if not name:
             raise VaultError("Falta o título da nota.")
@@ -536,8 +606,8 @@ class Vault:
         # Se o conteúdo repete o título como cabeçalho, tira-o
         first = content.splitlines()[0].strip().lower()
 
-        if first == f"# {name}".lower():
-            content = "\n".join(content.splitlines()[1:]).strip()
+        if first in (f"# {name}".lower(), f"# {clean_name(title)}".lower()):
+            content = "\n".join(content.splitlines()[1:]).strip()        
 
         existing = self.locate(name)
 
@@ -625,14 +695,29 @@ class Vault:
 
     def append(self, title, content, links=None):
 
-        path = self.locate(title)
+        path = self.find(title)
 
         if path is None:
 
-            raise VaultError(
-                f"Não existe nenhuma nota chamada '{title}'. "
-                "Usa action=save para a criar."
+            similar = [hit.title for hit in self.search(title, limit=3)]
+
+            message = f"Não existe nenhuma nota chamada '{title}'."
+
+            if similar:
+
+                names = ", ".join(f"«{name}»" for name in similar)
+
+                message += (
+                    f" Notas parecidas: {names}. Se era uma destas, "
+                    "repete com o título exato."
+                )
+
+            message += (
+                " Só crias uma nota nova (action=save) se o utilizador "
+                "pediu uma nota nova."
             )
+
+            raise VaultError(message)
 
         content = str(content or "").strip()
 
@@ -694,7 +779,7 @@ class Vault:
 
     def read(self, title):
 
-        path = self.locate(title)
+        path = self.find(title)
 
         if path is None:
             raise VaultError(f"Não encontrei nenhuma nota chamada '{title}'.")

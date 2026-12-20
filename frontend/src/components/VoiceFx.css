@@ -1,0 +1,67 @@
+/*
+  Efeito de voz na orbe e na onda. É uma camada à parte: não altera
+  as animações que já existem, só junta brilho e pulsação por cima.
+
+  O useVoiceFx põe no <html>:
+    data-voice="speaking" | "listening"   (só existe enquanto há voz)
+    --voice-level: 0 a 1                  (volume simulado ou do microfone)
+
+  Isto vale para a orbe grande (ecrã inicial e modo holo), para a
+  pequena da barra lateral e para a onda de barras.
+*/
+
+/* Brilho e respiração, seguem o volume */
+html[data-voice] .jv-orb-hero,
+html[data-voice] .jv-orb-mini {
+  border-radius: 50%;
+  scale: calc(1 + var(--voice-level, 0) * 0.05);
+  box-shadow:
+    0 0 calc(26px + 80px * var(--voice-level, 0))
+      calc(2px + 14px * var(--voice-level, 0))
+      rgb(0 184 255 / calc(0.1 + 0.42 * var(--voice-level, 0)));
+}
+
+html[data-voice] .jv-orb-mini {
+  scale: calc(1 + var(--voice-level, 0) * 0.12);
+  box-shadow:
+    0 0 calc(8px + 26px * var(--voice-level, 0))
+      calc(1px + 4px * var(--voice-level, 0))
+      rgb(0 184 255 / calc(0.15 + 0.45 * var(--voice-level, 0)));
+}
+
+/* A ouvir: brilho mais claro, para se distinguir de quando fala */
+html[data-voice="listening"] .jv-orb-hero {
+  box-shadow:
+    0 0 calc(26px + 80px * var(--voice-level, 0))
+      calc(2px + 14px * var(--voice-level, 0))
+      rgb(150 240 255 / calc(0.12 + 0.5 * var(--voice-level, 0)));
+}
+
+/* A falar: ondas que se expandem a partir da orbe */
+html[data-voice="speaking"] .jv-orb-hero {
+  outline: 2px solid rgb(0 184 255 / 0);
+  animation: voice-ripple 1.7s ease-out infinite;
+}
+
+@keyframes voice-ripple {
+  0% {
+    outline-color: rgb(0 184 255 / 0.5);
+    outline-offset: 0;
+  }
+  100% {
+    outline-color: rgb(0 184 255 / 0);
+    outline-offset: 70px;
+  }
+}
+
+/* A onda de barras "respira" com a voz */
+html[data-voice] .wave {
+  scale: 1 calc(0.9 + 0.55 * var(--voice-level, 0));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-voice="speaking"] .jv-orb-hero {
+    animation: none;
+    outline: none;
+  }
+}

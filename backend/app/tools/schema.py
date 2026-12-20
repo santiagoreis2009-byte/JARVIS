@@ -155,7 +155,12 @@ class ToolSchema:
                             },
                             "title": {
                                 "type": "string",
-                                "description": "Título da nota.",
+                                "description": (
+                                    "Título curto que nomeia o tema "
+                                    "(ex.: Ollama), nunca uma pergunta. "
+                                    "Em append e read, o título exato "
+                                    "da nota existente."
+                                ),
                             },
                             "content": {
                                 "type": "string",
