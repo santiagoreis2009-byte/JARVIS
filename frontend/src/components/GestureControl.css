@@ -78,7 +78,7 @@
 }
 
 /* A imagem e o esqueleto são espelhados, como num espelho.
-   object-fit: fill mantém o desenho alinhado com a mão. */
+   object-fit: fill mantém o desenho alinhado com as mãos. */
 .gesture-video,
 .gesture-canvas {
   position: absolute;
@@ -114,16 +114,40 @@
   margin: 8px 0 0;
   font-family: var(--mono);
   font-size: 11px;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent);
 }
 
-.gesture-hint {
-  margin: 6px 0 0;
+/* Ajuda dos gestos (recolhida por defeito) */
+
+.gesture-help {
+  margin-top: 8px;
   font-size: 11px;
   line-height: 1.5;
   color: var(--text-muted);
+}
+
+.gesture-help summary {
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.gesture-help summary:hover {
+  color: var(--accent);
+}
+
+.gesture-help p {
+  margin: 6px 0 0;
+}
+
+.gesture-help strong {
+  color: var(--text);
+  font-weight: 600;
 }
 
 @media (max-width: 640px) {
@@ -131,4 +155,140 @@
     right: 8px;
     bottom: 8px;
   }
+}
+
+/* =========================================================
+   CURSOR VIRTUAL
+   ========================================================= */
+
+/* Por cima de tudo (incluindo o cartão e o modo holo) e sem apanhar
+   cliques: o que está por baixo continua a responder ao rato. */
+.gesture-cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+  will-change: transform;
+}
+
+.gesture-cursor.visible {
+  opacity: 1;
+}
+
+.gesture-cursor-ring {
+  position: absolute;
+  left: -15px;
+  top: -15px;
+  width: 30px;
+  height: 30px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: rgba(0, 229, 255, 0.1);
+  box-shadow:
+    0 0 14px rgba(0, 229, 255, 0.55),
+    inset 0 0 8px rgba(0, 229, 255, 0.25);
+  transition:
+    transform 0.12s,
+    border-color 0.12s,
+    background 0.12s;
+}
+
+/* O ponto no meio mostra o sítio exato */
+.gesture-cursor-ring::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: #eafdff;
+}
+
+.gesture-cursor.pinching .gesture-cursor-ring {
+  transform: scale(0.6);
+  border-color: var(--warm);
+  background: rgba(255, 138, 61, 0.16);
+}
+
+/* Destaque do que está por baixo do cursor (como o :hover do rato) */
+[data-gesture-hover="true"] {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 16px rgba(0, 229, 255, 0.35);
+}
+
+/* Onda do clique */
+.gesture-ripple {
+  position: fixed;
+  z-index: 59;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: gesture-ripple 0.55s ease-out forwards;
+}
+
+/* Clique em cima de nada */
+.gesture-ripple.miss {
+  border-color: var(--text-muted);
+}
+
+@keyframes gesture-ripple {
+  from {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(4);
+    opacity: 0;
+  }
+}
+
+/* =========================================================
+   ZOOM
+   ========================================================= */
+
+/* O zoom aumenta o texto das conversas (que herda este tamanho) */
+:root {
+  font-size: calc(16px * var(--ui-zoom, 1));
+}
+
+/* No modo holo, aumenta também o orbe */
+.holo .holo-center .jv-orb-hero {
+  --size: calc(clamp(220px, 46vh, 520px) * var(--ui-zoom, 1));
+}
+
+@media (max-height: 700px) {
+  .holo .holo-center .jv-orb-hero {
+    --size: calc(clamp(160px, 38vh, 360px) * var(--ui-zoom, 1));
+  }
+}
+
+.gesture-zoom-hud {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  z-index: 55;
+  transform: translateX(-50%);
+  padding: 8px 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: rgba(5, 11, 20, 0.9);
+  font-family: var(--mono);
+  font-size: 13px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--accent);
+  box-shadow: 0 0 24px rgba(0, 229, 255, 0.18);
+  pointer-events: none;
+  animation: rise 0.2s ease-out;
 }

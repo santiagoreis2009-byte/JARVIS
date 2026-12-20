@@ -2,6 +2,7 @@ import json
 import re
 import unicodedata
 from collections.abc import AsyncIterator, Mapping
+from app.knowledge.context import build_knowledge_block
 
 from app.memory.instructions import (
     INSTRUCTIONS_CATEGORY,
@@ -240,7 +241,17 @@ class Agent:
                 0,
                 {"role": "system", "content": instructions}
             )
+        # Memória híbrida: regras SQLite/Obsidian e notas relevantes
+        knowledge = build_knowledge_block(message)
 
+        if knowledge:
+
+            _debug("CONHECIMENTO (OBSIDIAN)", knowledge)
+
+            messages.insert(
+                1 if instructions else 0,
+                {"role": "system", "content": knowledge}
+            )
         # Tudo o que for acrescentado depois deste ponto é "rasto"
         base = len(messages)
 

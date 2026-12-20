@@ -15,7 +15,7 @@ import HoloDesk from "../components/HoloDesk";
 import { useChat } from "../hooks/useChat";
 import { useBackendStatus } from "../hooks/useBackendStatus";
 import { fetchConversations, loadConversation } from "../services/api";
-import type { SwipeDirection } from "../gestures/recognizer";
+import type { SwipeDirection } from "../gestures/twoHands";
 import type { Draft, Issue, OrbState, View } from "../types";
 
 // Ordem das vistas para os deslizes com a mão
@@ -234,6 +234,7 @@ function Home() {
       {gesturesOn && (
         <GestureControl
           onSwipe={handleSwipe}
+          onNewChat={startNewChat}
           onClose={() => setGesturesOn(false)}
         />
       )}

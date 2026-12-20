@@ -115,6 +115,88 @@ class ToolSchema:
             }
 
         # =====================================================
+        # KNOWLEDGE (Obsidian)
+        # =====================================================
+
+        if tool.name == "knowledge":
+
+            return {
+                "type": "function",
+                "function": {
+                    "name": "knowledge",
+                    "description": (
+                        "Base de conhecimento em notas Markdown "
+                        "(Obsidian). Usa para guardar e consultar "
+                        "conhecimento extenso: explicações, "
+                        "documentação, conceitos, projetos e tecnologia. "
+                        "NÃO uses para factos pessoais curtos do "
+                        "utilizador (nome, gostos, hardware dele): esses "
+                        "vão para a ferramenta memory."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": [
+                                    "save",
+                                    "append",
+                                    "read",
+                                    "search",
+                                    "list",
+                                ],
+                                "description": (
+                                    "save: criar ou atualizar uma nota; "
+                                    "append: acrescentar a uma nota; "
+                                    "read: ler uma nota; "
+                                    "search: pesquisar nas notas; "
+                                    "list: listar notas recentes."
+                                ),
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": "Título da nota.",
+                            },
+                            "content": {
+                                "type": "string",
+                                "description": (
+                                    "Texto completo da nota (save e "
+                                    "append), em Markdown."
+                                ),
+                            },
+                            "query": {
+                                "type": "string",
+                                "description": "Texto a pesquisar (search).",
+                            },
+                            "category": {
+                                "type": "string",
+                                "description": (
+                                    "Pasta: conhecimento, projetos, "
+                                    "tecnologia ou conceitos. Opcional: "
+                                    "se faltar, é escolhida pelo "
+                                    "conteúdo."
+                                ),
+                            },
+                            "tags": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Etiquetas (opcional).",
+                            },
+                            "links": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": (
+                                    "Títulos de outras notas a ligar "
+                                    "(opcional)."
+                                ),
+                            },
+                        },
+                        "required": ["action"],
+                    },
+                },
+            }
+        
+        # =====================================================
         # MEMORY
         # =====================================================
 

@@ -1,0 +1,111 @@
+"""
+Texto que o agente acrescenta ao prompt em cada pedido: as regras da
+memória híbrida e, se houver, as notas do Obsidian relevantes.
+"""
+
+import os
+
+from .router import looks_personal
+from .vault import Vault, plain
+
+
+MAX_HITS = 3
+MIN_SCORE = 4.0
+MAX_CHARS = 2400
+
+RULES = (
+    "Memória híbrida do JARVIS:\n"
+    "- SQLite (ferramenta memory): factos e preferências do utilizador, "
+    "dados curtos e instruções permanentes.\n"
+    "- Obsidian (ferramenta knowledge): conhecimento extenso em notas "
+    "Markdown ligadas entre si: explicações, documentação, conceitos, "
+    "projetos e tecnologia.\n"
+    "- Perguntas sobre o utilizador: consulta a memory. Perguntas de "
+    "conhecimento, projetos ou tecnologia: consulta a knowledge "
+    "(action=search) antes de dizer que não sabes.\n"
+    "- Se o utilizador pedir para documentar, registar ou guardar "
+    "conhecimento, usa knowledge (action=save) com título e conteúdo "
+    "completo."
+)
+
+
+def _mentioned_titles(vault, message) -> list[str]:
+
+    """Títulos de notas que o utilizador escreveu no pedido."""
+
+    padded = f" {plain(message)} "
+
+    found = []
+
+    for title in vault.titles():
+
+        name = plain(title)
+
+        if len(name) >= 3 and f" {name} " in padded and title not in found:
+            found.append(title)
+
+    return found
+
+
+def build_knowledge_block(message) -> str:
+
+    """Devolve '' se o Obsidian não estiver configurado ou se algo falhar."""
+
+    if os.environ.get("JARVIS_KNOWLEDGE_CONTEXT", "1") == "0":
+        return ""
+
+    try:
+
+        vault = Vault.from_settings()
+
+        if vault is None:
+            return ""
+
+        lines = [RULES]
+
+        mentioned = _mentioned_titles(vault, message) if message else []
+
+        if mentioned:
+
+            names = ", ".join(f"«{title}»" for title in mentioned)
+
+            lines.append(
+                "\nO utilizador falou nas notas: " + names + ". Se for "
+                "acrescentar, ler ou atualizar uma delas, usa EXATAMENTE "
+                "esse título em title e não o de outra nota."
+            )
+
+        if message and not looks_personal(message):
+
+            hits = vault.search(
+                message,
+                limit=MAX_HITS,
+                min_score=MIN_SCORE,
+                fallback=False,
+            )
+
+            if hits:
+
+                lines.append(
+                    "\nNotas do Obsidian possivelmente relevantes para "
+                    "este pedido (usa-as se ajudarem e refere o título):"
+                )
+
+                used = 0
+
+                for hit in hits:
+
+                    block = f"\n### {hit.title}\n{hit.excerpt}"
+
+                    if used + len(block) > MAX_CHARS:
+                        break
+
+                    used += len(block)
+
+                    lines.append(block)
+
+        return "\n".join(lines)
+
+    except Exception:
+
+        return ""

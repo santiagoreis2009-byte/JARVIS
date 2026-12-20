@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     backend_port: int
     ollama_url: str
     openai_api_key: str = ""
+    obsidian_vault_path: str = ""
 
     class Config:
         env_file = ".env"
