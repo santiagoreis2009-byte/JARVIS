@@ -1,43 +1,284 @@
-import type { CSSProperties } from "react";
+import "./Widgets.css";
 
-import type { OrbState } from "../types";
+import Clock from "./Clock";
+import ScreenVisionPanel from "./ScreenVisionPanel";
 
-type WaveformProps = {
-  state: OrbState;
+import { useBattery } from "../hooks/useBattery";
+import { useNetwork } from "../hooks/useNetwork";
+import { useSystemMetrics } from "../hooks/useSystemMetrics";
+import type { ScreenVisionController } from "../hooks/useScreenVision";
+import type {
+  BackendStatus,
+  LlmStatus,
+  OrbState,
+  SystemMetrics,
+} from "../types";
+
+type WidgetsProps = {
+  status: BackendStatus;
+  llm: LlmStatus;
+  latency: number | null;
+  orbState: OrbState;
+  messageCount: number;
+  screen: ScreenVisionController;
 };
 
-const BAR_COUNT = 48;
+type Tone = "ok" | "bad" | "dim";
 
-// Valores fixos (sem aleatoriedade) para o desenho ser sempre igual
-const BARS = Array.from({ length: BAR_COUNT }, (_, i) => {
-  const envelope = Math.sin((i / (BAR_COUNT - 1)) * Math.PI);
-  const jitter = 0.55 + 0.45 * Math.abs(Math.sin(i * 12.9898));
+const CORE_STATE: Record<OrbState, { label: string; tone: Tone }> = {
+  idle: { label: "Em espera", tone: "dim" },
+  thinking: { label: "A processar", tone: "ok" },
+  responding: { label: "A responder", tone: "ok" },
+  offline: { label: "Offline", tone: "bad" },
+};
 
-  return {
-    h: 0.25 + envelope * jitter * 0.75,
-    d: 0.7 + (i % 7) * 0.13,
-    delay: (i % 11) * -0.17,
-  };
-});
+function oneDecimal(value: number): string {
+  return value.toLocaleString("pt-PT", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+}
 
-function Waveform({ state }: WaveformProps) {
+function Row({
+  label,
+  value,
+  tone = "dim",
+}: {
+  label: string;
+  value: string;
+  tone?: Tone;
+}) {
   return (
-    <div className="wave" data-state={state} aria-hidden="true">
-      {BARS.map((bar, i) => (
-        <span
-          key={i}
-          className="wave-bar"
-          style={
-            {
-              "--h": bar.h,
-              "--d": `${bar.d}s`,
-              animationDelay: `${bar.delay}s`,
-            } as CSSProperties
-          }
-        />
-      ))}
+    <div className="stat-row">
+      <span className="stat-label">{label}</span>
+
+      {/* O key faz o valor "piscar" sempre que muda */}
+      <span key={value} className={`stat-value stat-flash val-${tone}`}>
+        {value}
+      </span>
     </div>
   );
 }
 
-export default Waveform;
+// Barra de utilização: laranja a partir de 75%, vermelha a partir de 90%
+function Meter({
+  label,
+  value,
+  percent,
+}: {
+  label: string;
+  value: string;
+  percent: number | null;
+}) {
+  const safe = percent === null ? 0 : Math.max(0, Math.min(100, percent));
+  const level = safe >= 90 ? " hot" : safe >= 75 ? " warm" : "";
+
+  return (
+    <div className={`meter${level}`}>
+      <div className="meter-head">
+        <span className="meter-label">{label}</span>
+        <span className="meter-value">{value}</span>
+      </div>
+
+      <div className="meter-track">
+        <div className="meter-fill" style={{ width: `${safe}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function ComputerMeters({ metrics }: { metrics: SystemMetrics }) {
+  const { cpu, ram, disk, gpu } = metrics;
+
+  const vramPercent =
+    gpu && gpu.vram_used_gb !== null && gpu.vram_total_gb
+      ? (gpu.vram_used_gb / gpu.vram_total_gb) * 100
+      : null;
+
+  return (
+    <>
+      <Meter
+        label="CPU"
+        value={`${Math.round(cpu.percent)}%`}
+        percent={cpu.percent}
+      />
+
+      <Meter
+        label="RAM"
+        value={`${oneDecimal(ram.used_gb)} / ${oneDecimal(ram.total_gb)} GB`}
+        percent={ram.percent}
+      />
+
+      {disk && (
+        <Meter
+          label={`Disco ${disk.mount}`}
+          value={`${oneDecimal(disk.free_gb)} GB livres`}
+          percent={disk.percent}
+        />
+      )}
+
+      {gpu ? (
+        <>
+          <Meter
+            label="GPU"
+            value={gpu.percent === null ? "n/d" : `${gpu.percent}%`}
+            percent={gpu.percent}
+          />
+
+          <Meter
+            label="VRAM"
+            value={
+              gpu.vram_used_gb !== null && gpu.vram_total_gb !== null
+                ? `${oneDecimal(gpu.vram_used_gb)} / ${oneDecimal(
+                    gpu.vram_total_gb,
+                  )} GB`
+                : "n/d"
+            }
+            percent={vramPercent}
+          />
+
+          {gpu.temperature !== null && (
+            <Row
+              label="Temp. GPU"
+              value={`${gpu.temperature} °C`}
+              tone={gpu.temperature >= 85 ? "bad" : "dim"}
+            />
+          )}
+
+          <p className="gpu-name" title={gpu.name}>
+            {gpu.name}
+          </p>
+        </>
+      ) : (
+        <Row label="GPU" value="n/d" />
+      )}
+    </>
+  );
+}
+
+function modelRow(llm: LlmStatus): { value: string; tone: Tone } {
+  switch (llm.state) {
+    case "online":
+      return { value: llm.model ?? "Pronto", tone: "ok" };
+
+    case "model_missing":
+      return { value: "Em falta", tone: "bad" };
+
+    case "offline":
+      return { value: "Ollama offline", tone: "bad" };
+
+    default:
+      return { value: "A verificar", tone: "dim" };
+  }
+}
+
+function modelHint(llm: LlmStatus): string | null {
+  if (llm.state === "offline") {
+    return "Abre a aplicação Ollama ou corre: ollama serve";
+  }
+
+  if (llm.state === "model_missing") {
+    return `Descarrega o modelo: ollama pull ${llm.model ?? ""}`.trim();
+  }
+
+  return null;
+}
+
+function Widgets({
+  status,
+  llm,
+  latency,
+  orbState,
+  messageCount,
+  screen,
+}: WidgetsProps) {
+  const network = useNetwork();
+  const battery = useBattery();
+
+  // Só lê o computador com o backend online
+  const { metrics, failed } = useSystemMetrics(status === "online");
+
+  const backendLabel =
+    status === "online"
+      ? "Online"
+      : status === "offline"
+        ? "Offline"
+        : "A ligar";
+
+  const backendTone: Tone =
+    status === "online" ? "ok" : status === "offline" ? "bad" : "dim";
+
+  let batteryLabel = "n/d";
+
+  if (battery) {
+    batteryLabel = `${Math.round(battery.level * 100)}%${
+      battery.charging ? " · a carregar" : ""
+    }`;
+  }
+
+  const core = CORE_STATE[orbState];
+  const model = modelRow(llm);
+  const hint = modelHint(llm);
+
+  // Sem ligação, não se mostram valores velhos
+  const shown = status === "online" && !failed ? metrics : null;
+
+  return (
+    <aside className="widgets">
+      <Clock />
+
+      <ScreenVisionPanel screen={screen} />
+
+      <section className="widget">
+        <h3 className="widget-title">Sistema</h3>
+
+        <Row label="Backend" value={backendLabel} tone={backendTone} />
+
+        <Row label="Modelo" value={model.value} tone={model.tone} />
+
+        <Row
+          label="Latência"
+          value={latency !== null ? `${latency} ms` : "—"}
+        />
+
+        <Row
+          label="Rede"
+          value={network.online ? "Ligada" : "Sem rede"}
+          tone={network.online ? "ok" : "bad"}
+        />
+
+        <Row
+          label="Débito estimado"
+          value={network.downlink !== null ? `${network.downlink} Mbps` : "n/d"}
+        />
+
+        <Row label="Bateria" value={batteryLabel} />
+
+        {hint && <p className="widget-hint">{hint}</p>}
+      </section>
+
+      <section className="widget">
+        <h3 className="widget-title">Computador</h3>
+
+        {shown ? (
+          <ComputerMeters metrics={shown} />
+        ) : (
+          <p className="widget-note">
+            {status === "online" && !failed
+              ? "A ler o computador…"
+              : "Sem dados do computador."}
+          </p>
+        )}
+      </section>
+
+      <section className="widget">
+        <h3 className="widget-title">Sessão</h3>
+
+        <Row label="Núcleo" value={core.label} tone={core.tone} />
+        <Row label="Mensagens enviadas" value={String(messageCount)} />
+      </section>
+    </aside>
+  );
+}
+
+export default Widgets;

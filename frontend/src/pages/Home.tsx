@@ -12,8 +12,10 @@ import HistoryPanel from "../components/HistoryPanel";
 import GestureControl from "../components/GestureControl";
 import HoloDesk from "../components/HoloDesk";
 import VoiceDock from "../components/VoiceDock";
+import ScreenBadge from "../components/ScreenBadge";
 import { useChat } from "../hooks/useChat";
 import { useBackendStatus } from "../hooks/useBackendStatus";
+import { useScreenVision } from "../hooks/useScreenVision";
 import { fetchConversations, loadConversation } from "../services/api";
 import type { SwipeDirection } from "../gestures/twoHands";
 import type { Draft, Issue, OrbState, View } from "../types";
@@ -25,6 +27,7 @@ const VIEW_ORDER: View[] = ["chat", "history", "memory"];
 function Home() {
   const { messages, isLoading, phase, send, reset, load, restore } = useChat();
   const { status, latency, llm } = useBackendStatus();
+  const screen = useScreenVision();
 
   const [view, setView] = useState<View>("chat");
   const [showWidgets, setShowWidgets] = useState(true);
@@ -247,6 +250,9 @@ function Home() {
         onSend={sendMessage}
         onActivity={setVoice}
       />
+
+      {/* Indicador de partilha do ecrã: sempre visível enquanto ativa */}
+      <ScreenBadge screen={screen} />
 
       {gesturesOn && (
         <GestureControl

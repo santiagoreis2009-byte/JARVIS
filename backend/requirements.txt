@@ -46,3 +46,4 @@ uvicorn==0.52.1
 watchfiles==1.2.0
 websockets==17.0.1
 av<19
+Pillow>=10.1

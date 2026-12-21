@@ -200,7 +200,7 @@ class ToolSchema:
                     },
                 },
             }
-        
+
         # =====================================================
         # MEMORY
         # =====================================================
@@ -330,6 +330,36 @@ class ToolSchema:
                         "required": [
                             "action"
                         ],
+                    },
+                },
+            }
+
+        # =====================================================
+        # SCREEN ANALYZE (visão do ecrã)
+        # =====================================================
+
+        if tool.name == "screen_analyze":
+
+            return {
+                "type": "function",
+                "function": {
+                    "name": "screen_analyze",
+                    "description": tool.description,
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "question": {
+                                "type": "string",
+                                "description": (
+                                    "Pergunta concreta sobre o que está no "
+                                    "ecrã, na língua do utilizador (por "
+                                    "exemplo: Que erro aparece? Lê o texto "
+                                    "da janela). Se o utilizador não fizer "
+                                    "uma pergunta específica, deixa vazio "
+                                    "para descrever o que está visível."
+                                ),
+                            }
+                        },
                     },
                 },
             }

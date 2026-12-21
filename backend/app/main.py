@@ -4,6 +4,14 @@ from app.api.voice import router as voice_router
 
 from app.api.chat import router as chat_router
 
+# A perceção é opcional: se falhar ao carregar, o resto do JARVIS
+# continua a funcionar.
+try:
+    from app.api.perception import router as perception_router
+except Exception as error:  # noqa: BLE001
+    perception_router = None
+    print(f"[perception] rotas desativadas: {error}")
+
 app = FastAPI()
 
 app.add_middleware(
@@ -16,6 +24,9 @@ app.add_middleware(
 
 app.include_router(chat_router, prefix="/api")
 app.include_router(voice_router)
+
+if perception_router is not None:
+    app.include_router(perception_router, prefix="/api")
 
 
 @app.get("/")

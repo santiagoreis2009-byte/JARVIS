@@ -7,6 +7,14 @@ from app.tools.implementations.calculator_tool import CalculatorTool
 from app.tools.implementations.system_info_tool import SystemInfoTool
 from app.tools.implementations.weather_tool import WeatherTool
 
+# A visão é opcional: se falhar ao carregar, o JARVIS arranca na mesma,
+# só sem esta ferramenta.
+try:
+    from app.tools.implementations.screen_tool import ScreenAnalyzeTool
+except Exception as error:  # noqa: BLE001
+    ScreenAnalyzeTool = None
+    print(f"[perception] visão do ecrã desativada: {error}")
+
 
 class ToolRegistry:
 
@@ -15,7 +23,7 @@ class ToolRegistry:
 
     def get_tools(self):
 
-        return [
+        tools = [
             TimeTool(),
             MemoryTool(self.memory),
             CalculatorTool(),
@@ -23,3 +31,8 @@ class ToolRegistry:
             WeatherTool(self.memory),
             KnowledgeTool(self.memory),
         ]
+
+        if ScreenAnalyzeTool is not None:
+            tools.append(ScreenAnalyzeTool())
+
+        return tools

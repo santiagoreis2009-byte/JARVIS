@@ -1,0 +1,180 @@
+/* =========================================================
+   VISÃO DO ECRÃ
+   ========================================================= */
+
+/* Indicador sempre visível enquanto o ecrã está partilhado */
+.screen-badge {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--warm);
+  border-radius: 8px;
+  background: rgba(4, 9, 16, 0.92);
+  color: var(--warm);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.screen-badge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+  animation: breathe 1.2s ease-in-out infinite;
+}
+
+.screen-badge-stop {
+  padding: 4px 10px;
+  border: 1px solid var(--warm);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--warm);
+  font: inherit;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.screen-badge-stop:hover {
+  background: rgba(255, 138, 61, 0.15);
+}
+
+/* Painel */
+
+.screen-preview {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #000;
+}
+
+.screen-source {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.screen-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.screen-button {
+  flex: 1;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--grad);
+  color: #03121f;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    filter 0.2s,
+    opacity 0.2s;
+}
+
+.screen-button:hover:not(:disabled) {
+  filter: brightness(1.15);
+}
+
+.screen-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.screen-button.stop {
+  border: 1px solid var(--danger);
+  background: transparent;
+  color: #fecaca;
+}
+
+.screen-button.stop:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.12);
+  filter: none;
+}
+
+.screen-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.screen-question {
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  outline: none;
+  background: rgba(4, 9, 18, 0.85);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.screen-question:focus {
+  border-color: var(--border-strong);
+}
+
+.screen-question:disabled {
+  opacity: 0.6;
+}
+
+.screen-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.screen-error {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--danger);
+  background: rgba(239, 68, 68, 0.08);
+  font-size: 12px;
+  color: #fecaca;
+  overflow-wrap: anywhere;
+}
+
+.screen-report {
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: 6px;
+  background: rgba(12, 22, 38, 0.6);
+}
+
+.screen-report-text {
+  margin: 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.screen-report-meta {
+  margin: 8px 0 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}

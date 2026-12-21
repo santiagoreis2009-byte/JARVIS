@@ -1,6 +1,7 @@
 import json
 import re
 import unicodedata
+import asyncio
 from collections.abc import AsyncIterator, Mapping
 from app.knowledge.context import build_knowledge_block
 
@@ -14,6 +15,8 @@ from app.memory.instructions import (
     resolve_instruction_key,
 )
 
+# Ferramentas de perceção: demoram, por isso correm fora do ciclo principal
+PERCEPTION_TOOLS = {"screen_analyze"}
 
 # =========================================================
 # CONFIGURAÇÃO
@@ -596,10 +599,20 @@ class Agent:
                     "arguments": self._plain(arguments),
                 }
 
-                result, ok = self._execute_tool(
-                    name,
-                    arguments
-                )
+                if name in PERCEPTION_TOOLS:
+
+                    result, ok = await asyncio.to_thread(
+                        self._execute_tool,
+                        name,
+                        arguments
+                    )
+
+                else:
+
+                    result, ok = self._execute_tool(
+                        name,
+                        arguments
+                    )
 
                 executed[key] = result
 
