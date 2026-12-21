@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRecorder } from "../hooks/useRecorder";
 import { useSpeaker, useVoices } from "../hooks/useSpeaker";
 import { useVoiceFx } from "../hooks/useVoiceFx";
@@ -87,30 +87,59 @@ function VoiceDock({
   const [error, setError] = useState("");
 
   const voices = useVoices();
-  const speaker = useSpeaker(messages, speakOn, voiceURI, rate);
+  const [checked, setChecked] = useState(false);
 
-  // Ao abrir: vê se o reconhecimento de voz está pronto e, se estiver
-  // instalado, começa a carregá-lo em segundo plano
+  // O que foi dito ao microfone e ainda espera resposta
+  const spokenText = useRef<string | null>(null);
+
+  const wasSpoken = useCallback((question: string) => {
+    const spoken = spokenText.current === question;
+
+    spokenText.current = null;
+
+    return spoken;
+  }, []);
+
+  const speaker = useSpeaker(messages, speakOn, voiceURI, rate, wasSpoken);
+
+  // Vê se o reconhecimento de voz está pronto. Enquanto não estiver
+  // (backend ainda a arrancar, modelo a carregar), volta a perguntar.
   useEffect(() => {
     let alive = true;
+    let timer = 0;
+    let askedTts = false;
 
-    fetchVoiceStatus().then((status) => {
+    async function check() {
+      const status = await fetchVoiceStatus();
+
       if (!alive) return;
 
       setBackend(status);
+      setChecked(true);
 
       if (status?.installed && !status.loaded) {
         void warmupVoice();
       }
-    });
 
-    // A voz do JARVIS vem do backend (se estiver instalada)
-    fetchTtsStatus().then((status) => {
-      if (alive) setTts(status);
-    });
+      // A voz do JARVIS vem do backend (se estiver instalada)
+      if (status && !askedTts) {
+        askedTts = true;
+
+        fetchTtsStatus().then((result) => {
+          if (alive) setTts(result);
+        });
+      }
+
+      if (!status?.installed || !status.loaded) {
+        timer = window.setTimeout(check, 4000);
+      }
+    }
+
+    void check();
 
     return () => {
       alive = false;
+      window.clearTimeout(timer);
     };
   }, []);
 
@@ -119,6 +148,7 @@ function VoiceDock({
   const handleText = useCallback(
     (text: string) => {
       setError("");
+      spokenText.current = text.trim();
       onSend(text);
     },
     [onSend],
@@ -172,6 +202,8 @@ function VoiceDock({
     label = "A transcrever…";
   } else if (speaker.speaking) {
     label = "A falar…";
+  } else if (checked && backend === null) {
+    label = "Voz: backend desligado";
   } else if (backend?.installed && !backend.loaded) {
     label = backend.loading
       ? "A carregar o modelo de voz…"

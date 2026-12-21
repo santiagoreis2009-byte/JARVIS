@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Message } from "../types";
 import {
-  DEFAULT_RATE,
   MAX_SPOKEN_CHARS,
   beginSpeech,
   cancelSpeech,
@@ -39,13 +38,16 @@ type Live = {
   spoken: number; // caracteres já falados (para o limite por resposta)
   begun: boolean; // já começou uma fala para esta resposta?
   head: string; // início do que foi falado (deteta texto reposto)
+  read: boolean; // esta resposta é para ler? (pergunta feita por voz)
 };
 
 export function useSpeaker(
   messages: Message[],
   enabled: boolean,
   voiceURI: string,
-  rate: number = DEFAULT_RATE,
+  rate: number,
+  // Diz se a pergunta que deu origem à resposta foi falada
+  shouldRead: (question: string) => boolean,
 ) {
   const [speaking, setSpeaking] = useState(false);
 
@@ -127,15 +129,24 @@ export function useSpeaker(
         if (!state) {
           cancelSpeech();
 
-          state = { cursor: 0, spoken: 0, begun: false, head: "" };
+          // A pergunta é a mensagem imediatamente antes da resposta
+          const question = messages[messages.indexOf(message) - 1];
+
+          state = {
+            cursor: 0,
+            spoken: 0,
+            begun: false,
+            head: "",
+            read: shouldRead(question?.text ?? ""),
+          };
           live.current.set(message.id, state);
         }
 
-        if (enabled && !message.isError) {
+        if (enabled && state.read && !message.isError) {
           // Vai lendo cada frase assim que fica completa
           feed(message, state, false);
         } else {
-          // Voz desligada: não se lê o que passou
+          // Pergunta escrita ou voz desligada: não se lê
           state.cursor = message.text.length;
         }
 
@@ -147,13 +158,13 @@ export function useSpeaker(
 
         if (message.isError) {
           cancelSpeech();
-        } else if (enabled) {
+        } else if (enabled && state.read) {
           // Fim da resposta: lê o que faltava
           feed(message, state, true);
         }
       }
     }
-  }, [messages, enabled, feed]);
+  }, [messages, enabled, feed, shouldRead]);
 
   // Ao sair do ecrã, cala-se
   useEffect(() => cancelSpeech, []);
