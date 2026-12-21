@@ -1,10 +1,12 @@
 import "./Widgets.css";
 
 import Clock from "./Clock";
+import ScreenVisionPanel from "./ScreenVisionPanel";
 
 import { useBattery } from "../hooks/useBattery";
 import { useNetwork } from "../hooks/useNetwork";
 import { useSystemMetrics } from "../hooks/useSystemMetrics";
+import type { ScreenVisionController } from "../hooks/useScreenVision";
 import type {
   BackendStatus,
   LlmStatus,
@@ -18,6 +20,7 @@ type WidgetsProps = {
   latency: number | null;
   orbState: OrbState;
   messageCount: number;
+  screen: ScreenVisionController;
 };
 
 type Tone = "ok" | "bad" | "dim";
@@ -187,6 +190,7 @@ function Widgets({
   latency,
   orbState,
   messageCount,
+  screen,
 }: WidgetsProps) {
   const network = useNetwork();
   const battery = useBattery();
@@ -222,6 +226,8 @@ function Widgets({
   return (
     <aside className="widgets">
       <Clock />
+
+      <ScreenVisionPanel screen={screen} />
 
       <section className="widget">
         <h3 className="widget-title">Sistema</h3>

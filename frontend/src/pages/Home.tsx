@@ -238,6 +238,7 @@ function Home() {
               latency={latency}
               orbState={orbState}
               messageCount={sentCount}
+              screen={screen}
             />
           )}
         </div>
