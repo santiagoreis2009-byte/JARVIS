@@ -86,7 +86,7 @@ export function speechText(
     .replace(/https?:\/\/\S+/g, " ")
     .replace(/`([^`]*)`/g, "$1")
     .replace(/\p{Extended_Pictographic}/gu, "")
-    .replace(TITLE_RE, (_match, key: string) => TITLES[key.toLowerCase()])
+    .replace(TITLE_RE, (_match, key: string) => `${TITLES[key.toLowerCase()]} `)
     .split("\n")
     .map((line) =>
       line

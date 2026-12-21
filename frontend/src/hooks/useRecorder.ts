@@ -96,7 +96,10 @@ export function useRecorder({ onText, onStart, onError }: Options) {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
-          noiseSuppression: true,
+          // Desligado: a supressão de ruído do browser apaga sons fracos,
+          // como o "s" final de "boas", e o modelo ouve outra palavra
+          noiseSuppression: false,
+          autoGainControl: true,
           channelCount: 1,
         },
       });
@@ -110,9 +113,12 @@ export function useRecorder({ onText, onStart, onError }: Options) {
     callbacks.current.onStart?.();
 
     const mime = pickMime();
+    // Mais qualidade de áudio (o valor por omissão é baixo para voz)
     const recorder = new MediaRecorder(
       stream,
-      mime ? { mimeType: mime } : undefined,
+      mime
+        ? { mimeType: mime, audioBitsPerSecond: 96000 }
+        : { audioBitsPerSecond: 96000 },
     );
     const chunks: Blob[] = [];
 
