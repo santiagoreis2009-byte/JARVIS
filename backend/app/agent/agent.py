@@ -19,7 +19,7 @@ from app.memory.instructions import (
 PERCEPTION_TOOLS = {"screen_analyze"}
 
 # Ferramentas lentas (modelo de visão, rede): correm noutra thread
-SLOW_TOOLS = PERCEPTION_TOOLS | {"web_search"}
+SLOW_TOOLS = PERCEPTION_TOOLS | {"web_search", "read_page", "github"}
 
 # =========================================================
 # CONFIGURAÇÃO
@@ -134,7 +134,7 @@ _NOT_DELETE = re.compile(r"\bnao (te )?esquec\w*")
 _LEAKED_CALL = re.compile(
     r"\baction\s*[=:]\s*['\"]?(save|get|search|list|delete)\b"
     r"|<tool_call>"
-    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search)\""
+    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search|read_page|github)\""
 )
 
 # Pergunta sobre o próprio utilizador
@@ -225,6 +225,21 @@ class Agent:
 
         # Cópia local do histórico recente: as mensagens intermédias
         # (tool calls e resultados) são acrescentadas aqui.
+        # Uma escrita à espera de confirmação? Só a mensagem seguinte
+        # do utilizador a pode autorizar; o modelo não entra nisto.
+        writer = self._pending_tool()
+
+        if writer is not None:
+
+            pending = writer.take_pending()
+
+            if pending and _plain_text(message).strip(" .!") == "confirmo":
+
+                async for event in self._run_confirmed(writer, pending):
+                    yield event
+
+                return
+
         messages = self._recent_history()
 
         _debug(
@@ -659,6 +674,25 @@ class Agent:
                     }
                 )
 
+            # O utilizador tem de ver exatamente o que vai ser feito:
+            # a pergunta é escrita pela ferramenta, não pelo modelo.
+            writer = self._pending_tool()
+
+            if writer is not None:
+
+                preview = next(
+                    m["content"] for m in reversed(messages)
+                    if m.get("tool_name") == writer.name
+                    and "confirmo" in m["content"]
+                )
+
+                yield {
+                    "type": "done",
+                    "response": preview,
+                    "trace": self._trace(messages, base, skip),
+                }
+                return
+
         # -------------------------------------------------
         # LIMITE DE ITERAÇÕES ATINGIDO
         # -------------------------------------------------
@@ -681,6 +715,38 @@ class Agent:
     # =====================================================
     # AUXILIARES
     # =====================================================
+
+    def _pending_tool(self):
+
+        """A ferramenta com uma escrita à espera de confirmação."""
+
+        for tool in getattr(self.tool_manager, "tools", []):
+
+            if getattr(tool, "pending", None) is not None:
+                return tool
+
+        return None
+
+    async def _run_confirmed(self, tool, pending) -> AsyncIterator[dict]:
+
+        """Executa a escrita que o utilizador acabou de confirmar."""
+
+        arguments = {"action": pending["name"]}
+
+        yield {"type": "tool_start", "name": tool.name, "arguments": arguments}
+
+        try:
+            result = await asyncio.to_thread(tool.run_confirmed, pending)
+            ok = True
+            response = f"Feito no GitHub.\n\n```\n{result}\n```"
+
+        except Exception as error:
+            result, ok = str(error), False
+            response = f"Não foi possível concluir: {error}"
+
+        yield {"type": "tool_end", "name": tool.name, "ok": ok, "result": result}
+
+        yield {"type": "done", "response": response, "trace": []}
 
     def _memories(self) -> list:
 

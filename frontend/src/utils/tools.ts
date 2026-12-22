@@ -110,6 +110,31 @@ export function describeTool(
         detail: text(args.query),
       };
 
+    case "read_page":
+      return {
+        runningLabel: text(args.note_title)
+          ? "A ler a página e a escrever a nota"
+          : "A ler a página",
+        doneLabel: text(args.note_title) ? "Nota criada da página" : "Página lida",
+        detail: text(args.url),
+      };
+
+    case "knowledge":
+      return {
+        runningLabel: "A usar as notas",
+        doneLabel: "Notas",
+        detail: text(args.title) ?? text(args.query),
+      };
+
+    case "github":
+      return {
+        runningLabel: "A consultar o GitHub",
+        doneLabel: "GitHub",
+        detail: [text(args.action), text(args.repo), text(args.path)]
+          .filter(Boolean)
+          .join(" · "),
+      };
+
     case "memory":
       return describeMemory(args);
 

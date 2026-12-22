@@ -124,6 +124,14 @@ pesquisar na Internet, usa a ferramenta web_search. Responde só com o
 que os resultados dizem e indica os URLs usados. Se a pesquisa falhar,
 diz o motivo e não inventes.
 
+Para abrir um link ou fazer uma nota completa sobre um tema, usa
+read_page com o URL (se não tiveres um, usa primeiro web_search). Se
+quiser guardar, preenche note_title.
+
+Para o GitHub (repositórios, código, commits, branches, issues e pull
+requests) usa a ferramenta github. Nunca digas que criaste ou alteraste
+algo no GitHub sem a ferramenta o confirmar.
+
 =====================================================
 CALCULADORA
 =====================================================

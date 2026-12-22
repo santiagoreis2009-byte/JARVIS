@@ -24,7 +24,7 @@ MODEL = "qwen3:4b-instruct"
 # incluído) e o modelo "esquece" as regras e a pergunta.
 # O prompt de arranque ocupa cerca de 3500 tokens: 6144 dá folga.
 # Com a RTX 5070 pode subir (8192 ou mais).
-NUM_CTX = 6144
+NUM_CTX = 8192
 
 # Máximo de tokens por resposta. Impede que um modelo descontrolado
 # fique minutos a gerar texto.

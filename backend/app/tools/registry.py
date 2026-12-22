@@ -7,6 +7,8 @@ from app.tools.implementations.calculator_tool import CalculatorTool
 from app.tools.implementations.system_info_tool import SystemInfoTool
 from app.tools.implementations.weather_tool import WeatherTool
 from app.tools.implementations.web_search_tool import WebSearchTool
+from app.tools.implementations.read_page_tool import ReadPageTool
+from app.tools.implementations.github_tool import GitHubTool
 
 # A visão é opcional: se falhar ao carregar, o JARVIS arranca na mesma,
 # só sem esta ferramenta.
@@ -32,6 +34,8 @@ class ToolRegistry:
             WeatherTool(self.memory),
             KnowledgeTool(self.memory),
             WebSearchTool(),
+            ReadPageTool(),
+            GitHubTool(),
         ]
 
         if ScreenAnalyzeTool is not None:
