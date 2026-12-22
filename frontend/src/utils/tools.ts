@@ -135,6 +135,22 @@ export function describeTool(
           .join(" · "),
       };
 
+    case "library_docs":
+      return {
+        runningLabel: "A consultar a documentação",
+        doneLabel: "Documentação consultada",
+        detail: text(args.library),
+      };
+
+    case "run_code":
+      return {
+        runningLabel:
+          text(args.action) === "test" ? "A testar o código" : "A executar o código",
+        doneLabel:
+          text(args.action) === "test" ? "Testes executados" : "Código executado",
+        detail: text(args.project) ?? text(args.language),
+      };
+
     case "memory":
       return describeMemory(args);
 

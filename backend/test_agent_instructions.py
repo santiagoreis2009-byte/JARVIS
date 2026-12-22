@@ -1,4 +1,6 @@
 import asyncio
+import os
+from unittest import mock
 
 from app.agent.agent import Agent, INSTRUCTION_NOT_SAVED_NOTE
 
@@ -157,4 +159,7 @@ async def main():
     print("\nTodos os testes passaram.")
 
 
-asyncio.run(main())
+# Sem o Obsidian do teu PC: as notas entrariam no pedido e mudavam a ordem
+# das mensagens. A variável é reposta no fim, para os outros testes.
+with mock.patch.dict(os.environ, {"JARVIS_KNOWLEDGE_CONTEXT": "0"}):
+    asyncio.run(main())

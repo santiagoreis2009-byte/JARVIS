@@ -9,6 +9,8 @@ from app.tools.implementations.weather_tool import WeatherTool
 from app.tools.implementations.web_search_tool import WebSearchTool
 from app.tools.implementations.read_page_tool import ReadPageTool
 from app.tools.implementations.github_tool import GitHubTool
+from app.tools.implementations.docs_tool import DocsTool
+from app.tools.implementations.sandbox_tool import SandboxTool
 
 # A visão é opcional: se falhar ao carregar, o JARVIS arranca na mesma,
 # só sem esta ferramenta.
@@ -36,6 +38,8 @@ class ToolRegistry:
             WebSearchTool(),
             ReadPageTool(),
             GitHubTool(),
+            DocsTool(),
+            SandboxTool(),
         ]
 
         if ScreenAnalyzeTool is not None:

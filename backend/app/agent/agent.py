@@ -19,7 +19,9 @@ from app.memory.instructions import (
 PERCEPTION_TOOLS = {"screen_analyze"}
 
 # Ferramentas lentas (modelo de visão, rede): correm noutra thread
-SLOW_TOOLS = PERCEPTION_TOOLS | {"web_search", "read_page", "github"}
+SLOW_TOOLS = PERCEPTION_TOOLS | {
+    "web_search", "read_page", "github", "library_docs", "run_code",
+}
 
 # =========================================================
 # CONFIGURAÇÃO
@@ -134,7 +136,7 @@ _NOT_DELETE = re.compile(r"\bnao (te )?esquec\w*")
 _LEAKED_CALL = re.compile(
     r"\baction\s*[=:]\s*['\"]?(save|get|search|list|delete)\b"
     r"|<tool_call>"
-    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search|read_page|github)\""
+    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search|read_page|github|library_docs|run_code)\""
 )
 
 # Pergunta sobre o próprio utilizador
@@ -849,6 +851,10 @@ class Agent:
         if not ok:
             return False
 
+        # Código que falhou não pode aparecer como "feito"
+        if name == "run_code":
+            return result.startswith("SUCESSO")
+
         if name != "memory" or not isinstance(arguments, Mapping):
             return True
 
@@ -1106,7 +1112,12 @@ class Agent:
         """
 
         normalized = {
-            key: "".join(value.split()) if isinstance(value, str) else value
+            key: (
+                "".join(value.split())
+                # No código os espaços contam (indentação)
+                if isinstance(value, str) and key != "code"
+                else value
+            )
             for key, value in cls._plain(arguments).items()
         }
 

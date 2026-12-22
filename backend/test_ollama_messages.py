@@ -1,4 +1,5 @@
 import sys, types
+from unittest import mock
 
 # O pacote ollama e o httpx não são precisos para este teste
 ollama = types.ModuleType("ollama")
@@ -6,16 +7,17 @@ class AsyncClient:
     def __init__(self, *a, **k): pass
 class ResponseError(Exception): pass
 ollama.AsyncClient, ollama.ResponseError = AsyncClient, ResponseError
-sys.modules["ollama"] = ollama
 
 httpx = types.ModuleType("httpx")
 class ConnectError(Exception): pass
 class ConnectTimeout(Exception): pass
 httpx.ConnectError, httpx.ConnectTimeout = ConnectError, ConnectTimeout
-sys.modules["httpx"] = httpx
 
-from app.llm.ollama import OllamaLLM
-from app.prompts.system_prompt import SYSTEM_PROMPT
+# Os módulos falsos só existem durante o import: depois são repostos, para
+# não estragarem os outros testes
+with mock.patch.dict(sys.modules, {"ollama": ollama, "httpx": httpx}):
+    from app.llm.ollama import OllamaLLM
+    from app.prompts.system_prompt import SYSTEM_PROMPT
 
 
 def check(name, condition):
