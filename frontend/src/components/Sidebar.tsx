@@ -105,6 +105,21 @@ function Sidebar({
         Memória
       </button>
 
+      <button
+        type="button"
+        className={`side-item${view === "knowledge" ? " active" : ""}`}
+        onClick={() => onViewChange("knowledge")}
+      >
+        <Icon>
+          <circle cx="6" cy="7" r="2.2" />
+          <circle cx="18" cy="6" r="2.2" />
+          <circle cx="12" cy="18" r="2.2" />
+          <circle cx="19" cy="15" r="1.6" />
+          <path d="M8 7.4l8-1.1M7.2 9l3.7 7M14 17.4l3.8-1.5M17.6 7.8l1 5.8M8.1 7.6l7.7 7.2" />
+        </Icon>
+        Conhecimento
+      </button>
+
       <p className="side-section">Atalhos</p>
 
       <button

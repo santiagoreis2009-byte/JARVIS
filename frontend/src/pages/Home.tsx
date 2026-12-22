@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import Background from "../components/Background";
 import Header from "../components/Header";
@@ -21,8 +21,12 @@ import type { SwipeDirection } from "../gestures/twoHands";
 import type { Draft, Issue, OrbState, View } from "../types";
 import type { VoiceActivity } from "../voice/activity";
 
+// O mapa 3D do conhecimento só se descarrega quando se abre a vista
+// (o Three.js é grande e a maioria das vezes não é preciso)
+const KnowledgeGraph = lazy(() => import("../components/KnowledgeGraph"));
+
 // Ordem das vistas para os deslizes com a mão
-const VIEW_ORDER: View[] = ["chat", "history", "memory"];
+const VIEW_ORDER: View[] = ["chat", "history", "memory", "knowledge"];
 
 function Home() {
   const { messages, isLoading, phase, send, reset, load, restore } = useChat();
@@ -207,7 +211,21 @@ function Home() {
           <div className="main">
             <Header status={status} llm={llm} isThinking={isLoading} />
 
-            {view === "memory" ? (
+            {view === "knowledge" ? (
+              <Suspense
+                fallback={
+                  <section className="memory-view">
+                    <div className="memory-skeleton" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                  </section>
+                }
+              >
+                <KnowledgeGraph />
+              </Suspense>
+            ) : view === "memory" ? (
               <MemoryPanel />
             ) : view === "history" ? (
               <HistoryPanel

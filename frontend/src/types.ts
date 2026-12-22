@@ -39,7 +39,7 @@ export type Issue = "none" | "backend" | "ollama" | "model";
 export type OrbState = "idle" | "thinking" | "responding" | "offline";
 
 // Vista principal da aplicação
-export type View = "chat" | "memory" | "history";
+export type View = "chat" | "memory" | "history" | "knowledge";
 
 // Uma memória guardada (SQLite)
 export type MemoryItem = {
@@ -75,6 +75,48 @@ export type SystemMetrics = {
     vram_total_gb: number | null;
     temperature: number | null;
   } | null;
+};
+
+// Estado do cofre Obsidian (GET /api/knowledge/graph)
+export type KnowledgeStatus = "ok" | "empty" | "not_configured" | "missing";
+
+// Uma nota do cofre: uma estrela no grafo
+export type KnowledgeNode = {
+  id: string;
+  title: string;
+  // conhecimento, projetos, tecnologia ou conceitos
+  category: string;
+  tags: string[];
+  // Títulos das notas para onde esta nota liga
+  links: string[];
+  updated: string;
+};
+
+// Uma ligação [[ ]] entre duas notas
+export type KnowledgeEdge = {
+  source: string;
+  target: string;
+};
+
+export type KnowledgeGraph = {
+  status: KnowledgeStatus;
+  message: string | null;
+  nodes: KnowledgeNode[];
+  edges: KnowledgeEdge[];
+  stats: { notes: number; links: number; skipped: number };
+};
+
+// Uma nota inteira (GET /api/knowledge/note)
+export type KnowledgeNote = {
+  title: string;
+  category: string;
+  tags: string[];
+  // Markdown, sem o cabeçalho
+  content: string;
+  links: string[];
+  backlinks: string[];
+  updated: string;
+  truncated: boolean;
 };
 
 // Texto a pré-preencher no campo de escrita (atalhos da barra lateral)
