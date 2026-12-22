@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 
 import "./GestureControl.css";
-import { AIM_EVENT } from "../gestures/events";
-import type { AimDetail } from "../gestures/events";
+import {
+  AIM_EVENT,
+  DRAG_EVENT,
+  HOVER_EVENT,
+  TAP_EVENT,
+} from "../gestures/events";
+import type {
+  AimDetail,
+  DragDetail,
+  PointDetail,
+} from "../gestures/events";
 import { assignSides, createTwoHandRecognizer } from "../gestures/twoHands";
 import type {
   FrameOutput,
@@ -40,6 +49,10 @@ const FRAME_INTERVAL_MS = 50;
 
 // Quanto o conteúdo anda por cada "altura da imagem" que a mão percorre
 const SCROLL_GAIN = 2.2;
+
+// Quanto a mão tem de andar em pinça para começar a arrastar (fração do
+// ecrã). Abaixo disto é tremor, e a pinça pode ser um clique.
+const DRAG_START = 0.025;
 
 // Limites do zoom (1 = tamanho normal)
 const ZOOM_MIN = 0.8;
@@ -183,6 +196,11 @@ function clickableAt(x: number, y: number): HTMLElement | null {
   return target;
 }
 
+// Se o cursor está sobre o mapa (um <canvas> que se arrasta e clica)
+function isOnMap(x: number, y: number): boolean {
+  return !!document.elementFromPoint(x, y)?.closest("[data-gesture-map]");
+}
+
 // A zona com scroll por baixo do cursor
 function scrollableAt(x: number, y: number): HTMLElement | null {
   let element: Element | null = document.elementFromPoint(x, y);
@@ -264,6 +282,9 @@ function GestureControl({ onSwipe, onNewChat, onClose }: GestureControlProps) {
     let lastRun = 0;
     let lastVideoTime = -1;
 
+    // Última posição da mão enquanto a pinça está fechada sobre o mapa
+    let grab: { x: number; y: number; moving: boolean } | null = null;
+
     let zoom = 1;
     let zoomBase: number | null = null;
     let hudValue: number | null = null;
@@ -291,6 +312,41 @@ function GestureControl({ onSwipe, onNewChat, onClose }: GestureControlProps) {
 
     const sendAim = (detail: AimDetail) => {
       window.dispatchEvent(new CustomEvent<AimDetail>(AIM_EVENT, { detail }));
+    };
+
+    const sendPoint = (name: string, detail: PointDetail | null) => {
+      window.dispatchEvent(new CustomEvent(name, { detail }));
+    };
+
+    // Só arrasta com a pinça fechada: ao abrir a mão, o mapa fica onde está
+    const dragMap = (cursor: NonNullable<FrameOutput["cursor"]>) => {
+      const onMap = isOnMap(
+        cursor.x * window.innerWidth,
+        cursor.y * window.innerHeight,
+      );
+
+      if (!cursor.pinching || !onMap) {
+        grab = null;
+        return;
+      }
+
+      const { x, y } = cursor.hand;
+
+      if (!grab) {
+        grab = { x, y, moving: false };
+        return;
+      }
+
+      const dx = x - grab.x;
+      const dy = y - grab.y;
+
+      if (!grab.moving && Math.hypot(dx, dy) < DRAG_START) return;
+
+      grab = { x, y, moving: true };
+
+      window.dispatchEvent(
+        new CustomEvent<DragDetail>(DRAG_EVENT, { detail: { dx, dy } }),
+      );
     };
 
     const setHover = (target: HTMLElement | null) => {
@@ -368,6 +424,9 @@ function GestureControl({ onSwipe, onNewChat, onClose }: GestureControlProps) {
         sendAim(null);
         hadAim = false;
       }
+
+      grab = null;
+      sendPoint(HOVER_EVENT, null);
     };
 
     const fail = (error: unknown) => {
@@ -445,13 +504,23 @@ function GestureControl({ onSwipe, onNewChat, onClose }: GestureControlProps) {
           setHover(clickableAt(x, y));
         }
 
-        // O orbe segue o cursor
-        sendAim({ x: cursor.x, y: cursor.y });
-        hadAim = true;
+        sendPoint(HOVER_EVENT, { x, y });
+        dragMap(cursor);
+
+        // O orbe só segue a mão em modo pinça
+        if (cursor.pinching) {
+          sendAim(cursor.hand);
+          hadAim = true;
+        } else if (hadAim) {
+          sendAim(null);
+          hadAim = false;
+        }
       } else {
         cursorEl.classList.remove("visible", "pinching");
 
         setHover(null);
+        sendPoint(HOVER_EVENT, null);
+        grab = null;
 
         if (hadAim) {
           sendAim(null);
@@ -463,7 +532,13 @@ function GestureControl({ onSwipe, onNewChat, onClose }: GestureControlProps) {
       if (out.click && cursor) {
         const target = clickableAt(x, y);
 
-        ripple(x, y, target !== null);
+        const onMap = !target && isOnMap(x, y);
+
+        ripple(x, y, target !== null || onMap);
+
+        if (onMap) {
+          sendPoint(TAP_EVENT, { x, y });
+        }
 
         if (target) {
           if (
@@ -481,7 +556,7 @@ function GestureControl({ onSwipe, onNewChat, onClose }: GestureControlProps) {
       }
 
       // ----- scroll: pinça mantida (na zona que está por baixo do cursor) -----
-      if (out.scroll !== 0 && cursor) {
+      if (out.scroll !== 0 && cursor && !isOnMap(x, y)) {
         const target = scrollableAt(x, y);
 
         if (target) {
@@ -691,7 +766,8 @@ function GestureControl({ onSwipe, onNewChat, onClose }: GestureControlProps) {
 
               <p>
                 <strong>Mão direita</strong> (a azul): move o cursor. Pinça
-                dupla: clique. Pinça mantida: scroll. Punho: pausa.
+                dupla: clique. Pinça mantida: arrasta o mapa ou faz scroll.
+                Punho: pausa.
               </p>
 
               <p>

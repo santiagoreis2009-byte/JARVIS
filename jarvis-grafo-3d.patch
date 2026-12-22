@@ -1,0 +1,4521 @@
+diff --git a/backend/app/knowledge/api.py b/backend/app/knowledge/api.py
+new file mode 100644
+index 0000000..c1f8a01
+--- /dev/null
++++ b/backend/app/knowledge/api.py
+@@ -0,0 +1,96 @@
++"""
++Rotas HTTP do cofre Obsidian, para a vista do grafo 3D.
++
++  GET /api/knowledge/graph        as notas (nós) e as ligações (arestas)
++  GET /api/knowledge/note?title=  uma nota, com as notas ligadas
++
++Só leem o cofre. Se o cofre não existir ou estiver vazio, respondem com
++um estado e uma mensagem claros em vez de dar erro.
++"""
++
++from fastapi import APIRouter, HTTPException, Query
++
++from .graph import get_graph, open_vault, read_note_text
++from .vault import CATEGORIES
++
++
++router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
++
++
++def _empty(status: str, message: str) -> dict:
++
++    return {
++        "status": status,
++        "message": message,
++        "nodes": [],
++        "edges": [],
++        "stats": {"notes": 0, "links": 0, "skipped": 0},
++    }
++
++
++@router.get("/graph")
++def knowledge_graph():
++
++    """O cofre como grafo: { nodes, edges } mais o estado."""
++
++    status, vault, message = open_vault()
++
++    if vault is None:
++        return _empty(status, message)
++
++    payload = get_graph(vault).payload()
++
++    if not payload["nodes"]:
++
++        folders = ", ".join(CATEGORIES.values())
++
++        return _empty(
++            "empty",
++            f"O cofre ainda não tem notas nas pastas {folders}. "
++            "Pede ao JARVIS para documentar alguma coisa.",
++        )
++
++    return {"status": "ok", "message": None, **payload}
++
++
++@router.get("/note")
++def knowledge_note(title: str = Query(..., min_length=1, max_length=200)):
++
++    """Uma nota: texto em Markdown, etiquetas e ligações nos dois sentidos."""
++
++    status, vault, message = open_vault()
++
++    if vault is None:
++        raise HTTPException(status_code=503, detail=message)
++
++    graph = get_graph(vault)
++
++    # Procura só entre as notas conhecidas: o título nunca vira um caminho
++    info = graph.lookup(title)
++
++    if info is None:
++
++        raise HTTPException(
++            status_code=404,
++            detail=f"Não encontrei nenhuma nota chamada '{title}'.",
++        )
++
++    try:
++        content, truncated = read_note_text(info)
++    except OSError as error:
++
++        raise HTTPException(
++            status_code=500,
++            detail=f"Não consegui ler a nota: {error}",
++        )
++
++    return {
++        "title": info.title,
++        "category": info.category,
++        "tags": info.tags,
++        "content": content,
++        "links": info.links,
++        "backlinks": graph.backlinks.get(info.title, []),
++        "updated": info.updated,
++        "truncated": truncated,
++    }
+diff --git a/backend/app/knowledge/graph.py b/backend/app/knowledge/graph.py
+new file mode 100644
+index 0000000..5157718
+--- /dev/null
++++ b/backend/app/knowledge/graph.py
+@@ -0,0 +1,396 @@
++"""
++Grafo do cofre: cada nota é um nó e cada ligação [[ ]] é uma aresta.
++
++Reutiliza a classe Vault (lista de notas, normalização de títulos,
++cabeçalho) e a cache de leitura do vault.py: um ficheiro só é relido
++quando muda. Aqui só se acrescenta o que ainda não existia: extrair as
++ligações e as etiquetas e juntar tudo num grafo.
++"""
++
++import re
++import threading
++from dataclasses import dataclass, field
++from datetime import datetime
++from pathlib import Path
++
++# _load e _read_text são "privados" do vault.py, mas são a cache de
++# leitura que o resto do módulo já partilha (a pesquisa usa a mesma)
++from .vault import (
++    CATEGORIES,
++    Vault,
++    _load,
++    _read_text,
++    get_vault_path,
++    normalize_title,
++    plain,
++    split_frontmatter,
++)
++
++
++MAX_TAGS = 12
++MAX_NOTE_CHARS = 100_000
++
++# Código não conta: o Obsidian também ignora ligações dentro dele
++CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
++
++# [[Nota]], [[Nota|texto]], [[Nota#Título]], [[Pasta/Nota]].
++# Os embeds ![[imagem.png]] ficam de fora.
++WIKILINK = re.compile(
++    r"(?<!!)\[\[([^\[\]|#\n]+)(?:#[^\[\]|\n]*)?(?:\|[^\[\]\n]*)?\]\]"
++)
++
++FOLDER_TO_CATEGORY = {folder: key for key, folder in CATEGORIES.items()}
++CATEGORY_ORDER = {key: index for index, key in enumerate(CATEGORIES)}
++
++
++# =========================================================
++# LER ETIQUETAS, DATA E LIGAÇÕES
++# =========================================================
++
++def _clean_tag(value: str) -> str:
++
++    return value.strip().strip("'\"").lstrip("#").strip()[:40]
++
++
++def parse_tags(front: str) -> list[str]:
++
++    """
++    Etiquetas do cabeçalho. Aceita as três formas do Obsidian:
++      tags: [a, b]      tags: a, b      tags:\n  - a\n  - b
++    """
++
++    lines = front.splitlines()
++
++    tags: list[str] = []
++
++    def add(value: str):
++
++        tag = _clean_tag(value)
++
++        if tag and tag not in tags:
++            tags.append(tag)
++
++    for index, line in enumerate(lines):
++
++        match = re.match(r"^\s*tags?\s*:\s*(.*?)\s*$", line, re.I)
++
++        if not match:
++            continue
++
++        rest = match.group(1)
++
++        if rest:
++
++            bracketed = rest.startswith("[") and rest.endswith("]")
++
++            if bracketed:
++                rest = rest[1:-1]
++
++            # Com [ ] ou vírgulas separa por vírgulas; senão, por espaços
++            if bracketed or "," in rest:
++                pieces = rest.split(",")
++            else:
++                pieces = rest.split()
++
++            for piece in pieces:
++                add(piece)
++
++        else:
++
++            # Lista por baixo: "  - etiqueta"
++            for follow in lines[index + 1:]:
++
++                item = re.match(r"^\s*-\s+(.*?)\s*$", follow)
++
++                if not item:
++                    break
++
++                add(item.group(1))
++
++        break
++
++    return tags[:MAX_TAGS]
++
++
++def parse_updated(front: str, path: Path) -> str:
++
++    match = re.search(r"^\s*updated\s*:\s*(.+?)\s*$", front, re.I | re.M)
++
++    if match:
++
++        value = match.group(1).strip().strip("'\"")
++
++        if value:
++            return value
++
++    try:
++        stamp = path.stat().st_mtime
++    except OSError:
++        return ""
++
++    return datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M")
++
++
++def extract_link_targets(text: str) -> list[str]:
++
++    """Nomes das notas ligadas, pela ordem em que aparecem."""
++
++    found: list[str] = []
++
++    for match in WIKILINK.finditer(CODE.sub(" ", text)):
++
++        name = match.group(1).strip()
++
++        if "/" in name:
++            name = name.rsplit("/", 1)[-1].strip()
++
++        if name.lower().endswith(".md"):
++            name = name[:-3].strip()
++
++        if name:
++            found.append(name)
++
++    return found
++
++
++# =========================================================
++# GRAFO
++# =========================================================
++
++@dataclass
++class NoteInfo:
++    title: str
++    category: str
++    tags: list
++    updated: str
++    path: Path
++    links: list = field(default_factory=list)
++
++
++@dataclass
++class Graph:
++    infos: dict          # título -> NoteInfo
++    edges: list          # [{"source": ..., "target": ...}]
++    backlinks: dict      # título -> [títulos que ligam para ele]
++    skipped: int         # notas ignoradas por repetirem o título
++    by_plain: dict = field(default_factory=dict)
++    by_short: dict = field(default_factory=dict)
++
++    def lookup(self, title) -> NoteInfo | None:
++
++        """Procura como o Vault.locate: exato primeiro, depois sem 'O que é'."""
++
++        key = plain(title)
++
++        if not key:
++            return None
++
++        found = self.by_plain.get(key) or self.by_short.get(
++            plain(normalize_title(title))
++        )
++
++        return self.infos.get(found) if found else None
++
++    def payload(self) -> dict:
++
++        nodes = [
++            {
++                "id": info.title,
++                "title": info.title,
++                "category": info.category,
++                "tags": info.tags,
++                "links": info.links,
++                "updated": info.updated,
++            }
++            for info in self.infos.values()
++        ]
++
++        return {
++            "nodes": nodes,
++            "edges": self.edges,
++            "stats": {
++                "notes": len(nodes),
++                "links": len(self.edges),
++                "skipped": self.skipped,
++            },
++        }
++
++
++def _category_of(vault: Vault, path: Path) -> str:
++
++    folder = path.relative_to(vault.root).parts[0]
++
++    return FOLDER_TO_CATEGORY.get(folder, "conhecimento")
++
++
++def _signature(paths: list) -> tuple:
++
++    """O que identifica o estado do cofre: cada ficheiro, data e tamanho."""
++
++    parts = []
++
++    for path in paths:
++
++        try:
++            stat = path.stat()
++        except OSError:
++            continue
++
++        parts.append((str(path), stat.st_mtime_ns, stat.st_size))
++
++    return tuple(parts)
++
++
++def _build(vault: Vault, paths: list) -> Graph:
++
++    infos: dict = {}
++    raw_links: dict = {}
++    by_plain: dict = {}
++    by_short: dict = {}
++    skipped = 0
++
++    for path in paths:
++
++        title = path.stem
++        key = plain(title)
++
++        # Dois ficheiros com o mesmo título: fica o primeiro
++        if not key or key in by_plain:
++            skipped += 1
++            continue
++
++        try:
++            data = _load(path)
++        except OSError:
++            data = None
++
++        text = data["text"] if data else ""
++
++        front, _ = split_frontmatter(text)
++
++        infos[title] = NoteInfo(
++            title=title,
++            category=_category_of(vault, path),
++            tags=parse_tags(front),
++            updated=parse_updated(front, path),
++            path=path,
++        )
++
++        raw_links[title] = extract_link_targets(text)
++
++        by_plain[key] = title
++        by_short.setdefault(plain(normalize_title(title)), title)
++
++    graph = Graph(
++        infos=infos,
++        edges=[],
++        backlinks={title: [] for title in infos},
++        skipped=skipped,
++        by_plain=by_plain,
++        by_short=by_short,
++    )
++
++    seen: set = set()
++
++    for title, targets in raw_links.items():
++
++        for target in targets:
++
++            found = graph.lookup(target)
++
++            # Só contam as ligações para notas que existem
++            if found is None or found.title == title:
++                continue
++
++            if found.title not in infos[title].links:
++                infos[title].links.append(found.title)
++                graph.backlinks[found.title].append(title)
++
++            # Uma linha por par, mesmo que as duas notas se liguem
++            pair = frozenset((title, found.title))
++
++            if pair not in seen:
++                seen.add(pair)
++                graph.edges.append(
++                    {"source": title, "target": found.title}
++                )
++
++    return graph
++
++
++_cache: dict = {}
++_lock = threading.Lock()
++
++
++def get_graph(vault: Vault) -> Graph:
++
++    """O grafo do cofre; só é refeito quando algum ficheiro muda."""
++
++    paths = sorted(
++        vault.iter_notes(),
++        key=lambda path: (
++            CATEGORY_ORDER.get(_category_of(vault, path), 99),
++            str(path).lower(),
++        ),
++    )
++
++    signature = _signature(paths)
++
++    with _lock:
++
++        cached = _cache.get(str(vault.root))
++
++        if cached and cached[0] == signature:
++            return cached[1]
++
++        graph = _build(vault, paths)
++
++        _cache[str(vault.root)] = (signature, graph)
++
++        return graph
++
++
++# =========================================================
++# ESTADO DO COFRE
++# =========================================================
++
++def open_vault() -> tuple[str, Vault | None, str]:
++
++    """
++    (estado, cofre, mensagem). O estado é 'ok', 'not_configured' ou
++    'missing'. Nunca levanta erros: quem chama decide o que mostrar.
++    """
++
++    raw = get_vault_path()
++
++    if not raw:
++
++        return (
++            "not_configured",
++            None,
++            "O Obsidian ainda não está configurado. Define "
++            "OBSIDIAN_VAULT_PATH no ficheiro .env do backend com a "
++            "pasta do cofre.",
++        )
++
++    path = Path(raw).expanduser()
++
++    if not path.is_dir():
++
++        return "missing", None, f"A pasta do cofre não existe: {path}"
++
++    return "ok", Vault(path.resolve()), ""
++
++
++def read_note_text(info: NoteInfo) -> tuple[str, bool]:
++
++    """Texto da nota sem o cabeçalho, e se foi cortado por ser enorme."""
++
++    _, body = split_frontmatter(_read_text(info.path))
++
++    body = body.strip()
++
++    if len(body) > MAX_NOTE_CHARS:
++        return body[:MAX_NOTE_CHARS], True
++
++    return body, False
+diff --git a/backend/app/main.py b/backend/app/main.py
+index e9146d5..5590882 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
+ from app.api.voice import router as voice_router
+ 
+ from app.api.chat import router as chat_router
++from app.knowledge.api import router as knowledge_router
+ 
+ # A perceção é opcional: se falhar ao carregar, o resto do JARVIS
+ # continua a funcionar.
+@@ -24,6 +25,7 @@ app.add_middleware(
+ 
+ app.include_router(chat_router, prefix="/api")
+ app.include_router(voice_router)
++app.include_router(knowledge_router)
+ 
+ if perception_router is not None:
+     app.include_router(perception_router, prefix="/api")
+diff --git a/backend/test_knowledge_api.py b/backend/test_knowledge_api.py
+new file mode 100644
+index 0000000..c2475dd
+--- /dev/null
++++ b/backend/test_knowledge_api.py
+@@ -0,0 +1,339 @@
++import os
++import tempfile
++import time
++from pathlib import Path
++from unittest.mock import patch
++
++from fastapi.testclient import TestClient
++
++from app.knowledge import graph as graph_module
++from app.knowledge.graph import (
++    extract_link_targets,
++    parse_tags,
++)
++from app.main import app
++
++
++client = TestClient(app)
++
++
++def fix_vault(path):
++
++    """Aponta o cofre para uma pasta de teste (sem ler o .env real)."""
++
++    return patch.object(graph_module, "get_vault_path", lambda: path)
++
++
++def write(root, folder, name, text):
++
++    target = Path(root) / folder / f"{name}.md"
++
++    target.parent.mkdir(parents=True, exist_ok=True)
++
++    target.write_text(text, encoding="utf-8")
++
++    return target
++
++
++# --- o router está registado na app
++paths = app.openapi()["paths"]
++
++assert "get" in paths["/api/knowledge/graph"]
++assert "get" in paths["/api/knowledge/note"]
++
++
++# --- ler ligações e etiquetas (funções puras)
++text = """---
++tags: [a, "b c", #d]
++---
++Ver [[Docker]], [[Docker|o docker]], [[Pasta/Linux#Kernel]] e ![[foto.png]].
++`[[no código]]`
++
++```
++[[bloco]]
++```
++Outra vez [[Docker]] e [[ficheiro.md]].
++"""
++
++assert extract_link_targets(text) == [
++    "Docker", "Docker", "Linux", "Docker", "ficheiro",
++]
++
++assert parse_tags("tags: [a, b]\n") == ["a", "b"]
++assert parse_tags("tags: a, b\n") == ["a", "b"]
++assert parse_tags("tags: a b\n") == ["a", "b"]
++assert parse_tags("tags:\n  - x\n  - 'y'\nupdated: 1\n") == ["x", "y"]
++assert parse_tags('tags: ["a b", #c]\n') == ["a b", "c"]
++assert parse_tags("title: x\n") == []
++
++
++# --- sem cofre configurado
++with fix_vault(""):
++
++    data = client.get("/api/knowledge/graph").json()
++
++    assert data["status"] == "not_configured"
++    assert data["nodes"] == [] and data["edges"] == []
++    assert "OBSIDIAN_VAULT_PATH" in data["message"]
++
++    r = client.get("/api/knowledge/note", params={"title": "Docker"})
++
++    assert r.status_code == 503 and "OBSIDIAN_VAULT_PATH" in r.json()["detail"]
++
++
++# --- pasta do cofre que não existe
++with tempfile.TemporaryDirectory() as folder:
++
++    missing = str(Path(folder) / "nao-existe")
++
++    with fix_vault(missing):
++
++        data = client.get("/api/knowledge/graph").json()
++
++        assert data["status"] == "missing"
++        assert missing in data["message"]
++        assert data["nodes"] == []
++
++
++# --- cofre vazio
++with tempfile.TemporaryDirectory() as folder:
++
++    with fix_vault(folder):
++
++        data = client.get("/api/knowledge/graph").json()
++
++        assert data["status"] == "empty"
++        assert "Conhecimento" in data["message"]
++        assert data["nodes"] == [] and data["edges"] == []
++
++
++# --- cofre com notas
++with tempfile.TemporaryDirectory() as folder:
++
++    write(folder, "Tecnologia", "Docker", """---
++title: "Docker"
++tags: [tecnologia, contentores]
++updated: 2026-12-20 10:00
++---
++
++# Docker
++
++Plataforma de contentores. Ver [[Contentores]] e [[Linux|o Linux]].
++Isto não conta: [[Nao Existe]], [[Docker]] e `[[Python]]`.
++
++```
++[[Python]]
++```
++""")
++
++    write(folder, "Conceitos", "Contentores", """---
++tags:
++  - conceitos
++  - isolamento
++---
++Isolamento de processos. Usado pelo [[Docker]].
++
++## Relacionado
++- [[Docker]]
++""")
++
++    write(folder, "Tecnologia", "Linux", "Sistema operativo.\n[[Docker]]\n")
++    write(folder, "Projetos", "Python", "Linguagem usada no JARVIS.\n")
++    write(folder, "Tecnologia/Sub", "Só no Sub", "Nota numa subpasta.\n")
++    # Repetida: fica a primeira pela ordem das pastas (como o Vault.locate)
++    write(folder, "Conceitos", "Docker", "Repetida.\n")
++    write(folder, "Índice", "Índice", "[[Docker]] [[Linux]]\n")
++    write(folder, "Outras", "Ignorada", "Fora das pastas do JARVIS.\n")
++
++    with fix_vault(folder):
++
++        data = client.get("/api/knowledge/graph").json()
++
++        assert data["status"] == "ok" and data["message"] is None
++
++        nodes = {node["id"]: node for node in data["nodes"]}
++
++        # Índice, pastas desconhecidas e títulos repetidos ficam de fora
++        assert set(nodes) == {
++            "Docker", "Contentores", "Linux", "Python", "Só no Sub",
++        }
++        assert data["stats"] == {"notes": 5, "links": 2, "skipped": 1}
++
++        docker = nodes["Docker"]
++
++        assert docker["title"] == "Docker"
++        assert docker["category"] == "tecnologia"
++        assert docker["tags"] == ["tecnologia", "contentores"]
++        assert docker["updated"] == "2026-12-20 10:00"
++        assert docker["links"] == ["Contentores", "Linux"]
++
++        assert nodes["Contentores"]["category"] == "conceitos"
++        assert nodes["Contentores"]["tags"] == ["conceitos", "isolamento"]
++        assert nodes["Python"]["category"] == "projetos"
++        assert nodes["Só no Sub"]["category"] == "tecnologia"
++        assert nodes["Python"]["links"] == []
++
++        # "updated" sem cabeçalho vem da data do ficheiro
++        assert len(nodes["Linux"]["updated"]) == 16
++
++        # Uma aresta por par, mesmo que se liguem nos dois sentidos,
++        # sem ligações para notas que não existem nem para si própria
++        pairs = {frozenset((e["source"], e["target"])) for e in data["edges"]}
++
++        assert pairs == {
++            frozenset(("Docker", "Contentores")),
++            frozenset(("Docker", "Linux")),
++        }
++        assert len(data["edges"]) == 2
++
++        # --- uma nota
++        r = client.get("/api/knowledge/note", params={"title": "Docker"})
++
++        assert r.status_code == 200
++
++        note = r.json()
++
++        assert note["title"] == "Docker"
++        assert note["category"] == "tecnologia"
++        assert note["tags"] == ["tecnologia", "contentores"]
++        assert note["links"] == ["Contentores", "Linux"]
++        assert sorted(note["backlinks"]) == ["Contentores", "Linux"]
++        assert note["content"].startswith("# Docker")
++        assert "tags:" not in note["content"]
++        assert note["truncated"] is False
++
++        # Em minúsculas e com o prefixo de pergunta também encontra
++        for title in ("docker", "O que é o Docker"):
++            r = client.get("/api/knowledge/note", params={"title": title})
++            assert r.status_code == 200 and r.json()["title"] == "Docker"
++
++        # Não existe, ou tenta sair do cofre
++        for title in ("Nao Existe", "../../etc/passwd", "..\\..\\x"):
++            r = client.get("/api/knowledge/note", params={"title": title})
++            assert r.status_code == 404, title
++
++        assert client.get("/api/knowledge/note").status_code == 422
++        assert client.get(
++            "/api/knowledge/note", params={"title": ""}
++        ).status_code == 422
++
++        # --- cache: sem alterações é o mesmo grafo
++        def vault():
++            return graph_module.open_vault()[1]
++
++        first = graph_module.get_graph(vault())
++
++        assert graph_module.get_graph(vault()) is first
++
++        # Ao mudar um ficheiro, o grafo refaz-se
++        target = Path(folder) / "Projetos" / "Python.md"
++
++        target.write_text("Agora liga ao [[Linux]].\n", encoding="utf-8")
++
++        stamp = time.time() + 5
++
++        os.utime(target, (stamp, stamp))
++
++        data = client.get("/api/knowledge/graph").json()
++
++        assert data["stats"]["links"] == 3
++        assert graph_module.get_graph(vault()) is not first
++
++        # Apagar uma nota tira o nó e as suas ligações
++        (Path(folder) / "Projetos" / "Python.md").unlink()
++
++        data = client.get("/api/knowledge/graph").json()
++
++        assert "Python" not in {node["id"] for node in data["nodes"]}
++        assert data["stats"]["links"] == 2
++
++
++# --- notas escritas pelo próprio JARVIS (Vault.save: etiquetas, links e
++#     ligações de volta automáticas)
++with tempfile.TemporaryDirectory() as folder:
++
++    writer = graph_module.Vault(Path(folder).resolve())
++
++    writer.save("Docker", "Docker corre aplicações em contentores.\n"
++                          "- imagem\n- contentor\n- dockerfile",
++                category="tecnologia", tags=["infra"])
++    writer.save("Contentores", "Conceito de isolamento usado pelo Docker "
++                               "para separar processos.\n- a\n- b\n- c",
++                category="conceitos", links=["Linux"])
++
++    with fix_vault(folder):
++
++        data = client.get("/api/knowledge/graph").json()
++
++        nodes = {node["id"]: node for node in data["nodes"]}
++
++        assert set(nodes) == {"Docker", "Contentores"}
++        assert nodes["Docker"]["category"] == "tecnologia"
++        assert nodes["Contentores"]["category"] == "conceitos"
++        assert nodes["Docker"]["tags"] == ["tecnologia", "infra"]
++        assert nodes["Contentores"]["links"] == ["Docker"]
++        assert nodes["Docker"]["links"] == ["Contentores"]
++        assert len(data["edges"]) == 1
++
++        note = client.get(
++            "/api/knowledge/note", params={"title": "Contentores"}
++        ).json()
++
++        assert "[[Docker]]" in note["content"]
++        assert note["backlinks"] == ["Docker"]
++
++
++# --- nota enorme: o texto vem cortado, sem rebentar
++with tempfile.TemporaryDirectory() as folder:
++
++    write(folder, "Conhecimento", "Enorme", "palavra " * 40_000)
++
++    with fix_vault(folder):
++
++        note = client.get(
++            "/api/knowledge/note", params={"title": "Enorme"}
++        ).json()
++
++        assert note["truncated"] is True
++        assert len(note["content"]) == graph_module.MAX_NOTE_CHARS
++
++
++# --- 2000 notas ligadas entre si
++with tempfile.TemporaryDirectory() as folder:
++
++    keys = ["Conhecimento", "Projetos", "Tecnologia", "Conceitos"]
++
++    for index in range(2000):
++
++        links = " ".join(
++            f"[[Nota {(index * 7 + step * 13) % 2000}]]"
++            for step in range(1, 4)
++        )
++
++        write(folder, keys[index % 4], f"Nota {index}",
++              f"---\ntags: [t{index % 9}]\n---\nTexto {index}. {links}\n")
++
++    with fix_vault(folder):
++
++        started = time.perf_counter()
++
++        data = client.get("/api/knowledge/graph").json()
++
++        cold = time.perf_counter() - started
++
++        started = time.perf_counter()
++
++        again = client.get("/api/knowledge/graph").json()
++
++        warm = time.perf_counter() - started
++
++        assert data["stats"]["notes"] == 2000
++        assert data["stats"]["links"] > 3000
++        assert again["stats"] == data["stats"]
++
++        print(f"2000 notas: {cold:.2f}s a frio, {warm:.2f}s com cache")
++
++        assert cold < 15 and warm < 3
++
++
++print("ALL OK (knowledge api)")
+diff --git a/frontend/src/components/KnowledgeGraph.css b/frontend/src/components/KnowledgeGraph.css
+new file mode 100644
+index 0000000..8092875
+--- /dev/null
++++ b/frontend/src/components/KnowledgeGraph.css
+@@ -0,0 +1,454 @@
++/* =========================================================
++   VISTA DO CONHECIMENTO (grafo 3D do cofre Obsidian)
++   ========================================================= */
++
++.kg-view {
++  flex: 1;
++  min-height: 0;
++  display: flex;
++  flex-direction: column;
++  padding: 24px 28px 20px;
++  animation: rise 0.4s ease-out;
++}
++
++/* Cabeçalho */
++
++.kg-head {
++  position: relative;
++  z-index: 6;
++  display: flex;
++  align-items: flex-end;
++  flex-wrap: wrap;
++  gap: 12px 14px;
++  margin-bottom: 14px;
++}
++
++.kg-head > :first-child {
++  margin-right: auto;
++}
++
++.kg-title {
++  margin: 0;
++  font-family: var(--mono);
++  font-size: 14px;
++  font-weight: 700;
++  letter-spacing: 0.26em;
++  text-transform: uppercase;
++  color: var(--text);
++}
++
++.kg-sub {
++  margin: 4px 0 0;
++  font-family: var(--mono);
++  font-size: 11px;
++  letter-spacing: 0.12em;
++  text-transform: uppercase;
++  color: var(--text-muted);
++}
++
++.kg-tools {
++  display: flex;
++  align-items: center;
++  flex-wrap: wrap;
++  gap: 10px;
++}
++
++.kg-button {
++  padding: 7px 14px;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++  background: rgba(8, 16, 28, 0.7);
++  color: var(--text);
++  font-family: var(--mono);
++  font-size: 11px;
++  letter-spacing: 0.12em;
++  text-transform: uppercase;
++  cursor: pointer;
++  transition:
++    border-color 0.2s,
++    box-shadow 0.2s;
++}
++
++.kg-button:hover:not(:disabled) {
++  border-color: var(--border-strong);
++  box-shadow: 0 0 18px rgba(0, 229, 255, 0.12);
++}
++
++.kg-button:disabled {
++  opacity: 0.45;
++  cursor: not-allowed;
++}
++
++/* Pesquisa */
++
++.kg-search {
++  position: relative;
++}
++
++.kg-search input {
++  width: 220px;
++  padding: 7px 12px;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++  background: rgba(8, 16, 28, 0.7);
++  color: var(--text);
++  font-family: var(--mono);
++  font-size: 12px;
++  outline: none;
++  transition:
++    border-color 0.2s,
++    box-shadow 0.2s;
++}
++
++.kg-search input::placeholder {
++  color: var(--text-muted);
++}
++
++.kg-search input:focus {
++  border-color: var(--border-strong);
++  box-shadow: 0 0 18px rgba(0, 229, 255, 0.12);
++}
++
++.kg-results {
++  position: absolute;
++  top: calc(100% + 6px);
++  left: 0;
++  width: 330px;
++  max-width: 80vw;
++  margin: 0;
++  padding: 5px;
++  list-style: none;
++  border: 1px solid var(--border-strong);
++  border-radius: 10px;
++  background: rgba(6, 12, 22, 0.97);
++  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
++}
++
++.kg-results button {
++  width: 100%;
++  display: flex;
++  align-items: center;
++  gap: 9px;
++  padding: 7px 8px;
++  border: 0;
++  border-radius: 6px;
++  background: transparent;
++  color: var(--text);
++  font: inherit;
++  font-size: 13px;
++  text-align: left;
++  cursor: pointer;
++}
++
++.kg-results button:hover {
++  background: rgba(0, 229, 255, 0.08);
++}
++
++.kg-result-title {
++  flex: 1;
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.kg-result-cat {
++  font-family: var(--mono);
++  font-size: 10px;
++  letter-spacing: 0.1em;
++  text-transform: uppercase;
++  color: var(--text-muted);
++}
++
++.kg-none {
++  padding: 8px;
++  font-size: 12px;
++  color: var(--text-muted);
++}
++
++/* Galáxia / Cérebro */
++
++.kg-mode {
++  display: flex;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++  overflow: hidden;
++  background: rgba(8, 16, 28, 0.7);
++}
++
++.kg-mode button {
++  padding: 7px 12px;
++  border: 0;
++  background: transparent;
++  color: var(--text-muted);
++  font-family: var(--mono);
++  font-size: 11px;
++  letter-spacing: 0.12em;
++  text-transform: uppercase;
++  cursor: pointer;
++  transition:
++    color 0.2s,
++    background 0.2s;
++}
++
++.kg-mode button:hover {
++  color: var(--text);
++}
++
++.kg-mode button.on {
++  background: var(--accent-dim);
++  color: var(--accent);
++}
++
++/* Palco 3D */
++
++.kg-stage {
++  position: relative;
++  flex: 1;
++  min-height: 0;
++  overflow: hidden;
++  border: 1px solid var(--border);
++  border-radius: 12px;
++  background:
++    radial-gradient(
++      ellipse at 50% 45%,
++      rgba(23, 54, 201, 0.16),
++      transparent 62%
++    ),
++    rgba(2, 6, 14, 0.62);
++}
++
++.kg-canvas {
++  position: absolute;
++  inset: 0;
++  z-index: 0;
++  display: block;
++  width: 100%;
++  height: 100%;
++  cursor: grab;
++  touch-action: none;
++  outline: none;
++}
++
++.kg-canvas:active {
++  cursor: grabbing;
++}
++
++.kg-dot {
++  flex: none;
++  width: 8px;
++  height: 8px;
++  border-radius: 50%;
++  box-shadow: 0 0 8px currentColor;
++}
++
++/* Título ao passar o rato */
++
++.kg-tooltip {
++  position: absolute;
++  top: 0;
++  left: 0;
++  z-index: 4;
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  padding: 6px 11px;
++  border: 1px solid var(--border-strong);
++  border-radius: 8px;
++  background: rgba(5, 10, 20, 0.93);
++  font-size: 12.5px;
++  white-space: nowrap;
++  pointer-events: none;
++}
++
++.kg-tooltip[hidden] {
++  display: none;
++}
++
++.kg-tooltip strong {
++  font-weight: 600;
++  color: var(--text);
++}
++
++.kg-tip-meta {
++  font-family: var(--mono);
++  font-size: 10px;
++  letter-spacing: 0.08em;
++  text-transform: uppercase;
++  color: var(--text-muted);
++}
++
++/* Legenda */
++
++.kg-legend {
++  position: absolute;
++  left: 12px;
++  bottom: 12px;
++  z-index: 3;
++  display: flex;
++  flex-direction: column;
++  align-items: flex-start;
++  gap: 5px;
++}
++
++.kg-legend-item {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  padding: 4px 11px 4px 9px;
++  border: 1px solid var(--border);
++  border-radius: 999px;
++  background: rgba(5, 10, 20, 0.78);
++  color: var(--text);
++  font-family: var(--mono);
++  font-size: 10.5px;
++  letter-spacing: 0.1em;
++  text-transform: uppercase;
++  cursor: pointer;
++  backdrop-filter: blur(6px);
++  transition:
++    opacity 0.2s,
++    border-color 0.2s;
++}
++
++.kg-legend-item:hover {
++  border-color: var(--border-strong);
++}
++
++.kg-legend-item.off {
++  opacity: 0.4;
++}
++
++.kg-legend-count {
++  color: var(--text-muted);
++}
++
++.kg-hint {
++  margin: 4px 0 0 2px;
++  font-family: var(--mono);
++  font-size: 10px;
++  letter-spacing: 0.06em;
++  color: var(--text-muted);
++  opacity: 0.8;
++}
++
++/* Estados: a carregar, erro, vazio, sem WebGL */
++
++.kg-state {
++  position: absolute;
++  inset: 0;
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  justify-content: center;
++  gap: 8px;
++  padding: 24px;
++  text-align: center;
++  color: var(--text);
++}
++
++.kg-state p {
++  margin: 0;
++  max-width: 460px;
++}
++
++.kg-state-detail {
++  font-size: 13px;
++  color: var(--text-muted);
++}
++
++.kg-state .kg-button {
++  margin-top: 8px;
++}
++
++.kg-skeleton {
++  position: absolute;
++  inset: 0;
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  justify-content: center;
++  gap: 12px;
++}
++
++.kg-skeleton span {
++  display: block;
++  width: 220px;
++  height: 14px;
++  border-radius: 7px;
++  background: rgba(12, 22, 38, 0.8);
++  animation: breathe 1.4s ease-in-out infinite;
++}
++
++.kg-skeleton span:nth-child(2) {
++  width: 160px;
++  animation-delay: 0.15s;
++}
++
++.kg-skeleton span:nth-child(3) {
++  width: 110px;
++  animation-delay: 0.3s;
++}
++
++.kg-fallback {
++  position: absolute;
++  inset: 0;
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++  padding: 18px;
++  overflow-y: auto;
++}
++
++.kg-warning {
++  margin: 0;
++  padding: 9px 12px;
++  border-left: 2px solid var(--warm);
++  border-radius: 4px;
++  background: rgba(255, 138, 61, 0.08);
++  font-size: 13px;
++  color: #ffd9bd;
++}
++
++.kg-list {
++  display: grid;
++  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
++  gap: 6px;
++  margin: 0;
++  padding: 0;
++  list-style: none;
++}
++
++.kg-list button {
++  width: 100%;
++  display: flex;
++  align-items: center;
++  gap: 9px;
++  padding: 8px 10px;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++  background: rgba(8, 16, 28, 0.7);
++  color: var(--text);
++  font: inherit;
++  font-size: 13px;
++  text-align: left;
++  cursor: pointer;
++}
++
++.kg-list button:hover {
++  border-color: var(--border-strong);
++}
++
++@media (max-width: 640px) {
++  .kg-view {
++    padding: 16px 14px 12px;
++  }
++
++  .kg-search input {
++    width: 100%;
++  }
++
++  .kg-hint {
++    display: none;
++  }
++}
+diff --git a/frontend/src/components/KnowledgeGraph.tsx b/frontend/src/components/KnowledgeGraph.tsx
+new file mode 100644
+index 0000000..6294a3d
+--- /dev/null
++++ b/frontend/src/components/KnowledgeGraph.tsx
+@@ -0,0 +1,526 @@
++import { useCallback, useEffect, useMemo, useRef, useState } from "react";
++import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
++
++import "./KnowledgeGraph.css";
++import KnowledgeNotePanel from "./KnowledgeNotePanel";
++import { AIM_EVENT } from "../gestures/events";
++import type { AimDetail } from "../gestures/events";
++import { useKnowledgeGraph } from "../hooks/useKnowledgeGraph";
++import {
++  CATEGORY_ORDER,
++  categoryColor,
++  categoryLabel,
++} from "../knowledge/categories";
++import type { LayoutMode } from "../knowledge/layout";
++import { GalaxyScene } from "../knowledge/scene";
++import { searchNodes } from "../knowledge/text";
++import type { KnowledgeStatus } from "../types";
++
++const MAX_RESULTS = 7;
++
++// O título de cada estado do cofre (o detalhe vem do backend)
++const STATUS_TITLE: Partial<Record<KnowledgeStatus, string>> = {
++  empty: "O cofre ainda está vazio.",
++  not_configured: "Falta ligar o cofre Obsidian.",
++  missing: "Não encontrei a pasta do cofre.",
++};
++
++function pluralNotes(count: number): string {
++  return count === 1 ? "1 nota" : `${count} notas`;
++}
++
++function pluralLinks(count: number): string {
++  return count === 1 ? "1 ligação" : `${count} ligações`;
++}
++
++function KnowledgeGraph() {
++  const { graph, error, refreshing, refresh } = useKnowledgeGraph();
++
++  const stageRef = useRef<HTMLDivElement>(null);
++  const tooltipRef = useRef<HTMLDivElement>(null);
++  const sceneRef = useRef<GalaxyScene | null>(null);
++
++  // Sem WebGL não há mapa 3D: fica o aviso e a lista de notas
++  const [supported] = useState(() => GalaxyScene.isSupported());
++  const [broken, setBroken] = useState(false);
++
++  const [mode, setMode] = useState<LayoutMode>("galaxy");
++  const [selected, setSelected] = useState<string | null>(null);
++  const [hovered, setHovered] = useState<string | null>(null);
++  const [query, setQuery] = useState("");
++  const [searchOpen, setSearchOpen] = useState(false);
++  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
++
++  const nodes = useMemo(() => graph?.nodes ?? [], [graph]);
++  const edges = useMemo(() => graph?.edges ?? [], [graph]);
++  const ready = graph?.status === "ok" && nodes.length > 0;
++  const canDraw = supported && !broken;
++
++  const byId = useMemo(
++    () => new Map(nodes.map((node) => [node.id, node])),
++    [nodes],
++  );
++
++  const categories = useMemo(
++    () => new Map(nodes.map((node) => [node.id, node.category])),
++    [nodes],
++  );
++
++  // Quantas notas há em cada categoria (as conhecidas primeiro)
++  const counts = useMemo(() => {
++    const result = new Map<string, number>();
++
++    for (const node of nodes) {
++      result.set(node.category, (result.get(node.category) ?? 0) + 1);
++    }
++
++    return [...result.entries()].sort(
++      ([a], [b]) =>
++        (CATEGORY_ORDER.indexOf(a) + 1 || 99) -
++        (CATEGORY_ORDER.indexOf(b) + 1 || 99),
++    );
++  }, [nodes]);
++
++  const results = useMemo(() => searchNodes(nodes, query), [nodes, query]);
++
++  const matchSet = useMemo(
++    () => (results.length > 0 ? new Set(results.map((node) => node.id)) : null),
++    [results],
++  );
++
++  // ---------------------------------------------------------
++  // A cena 3D: nasce quando há notas para mostrar e morre ao sair
++  // ---------------------------------------------------------
++
++  useEffect(() => {
++    const stage = stageRef.current;
++
++    if (!stage || !ready || !canDraw) return;
++
++    // Quem prefere menos movimento: sem rotação nem pulsos
++    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
++
++    let scene: GalaxyScene;
++
++    try {
++      scene = new GalaxyScene(
++        stage,
++        {
++          onHover: setHovered,
++          onSelect: setSelected,
++          onContextLost: () => setBroken(true),
++        },
++        motion.matches,
++      );
++    } catch {
++      // O browser recusou criar o WebGL
++      const timer = window.setTimeout(() => setBroken(true), 0);
++
++      return () => window.clearTimeout(timer);
++    }
++
++    sceneRef.current = scene;
++
++    // Só desenha enquanto a vista se vê (separador ou janela escondidos
++    // e vista tapada: parado)
++    let onScreen = true;
++
++    const update = () => scene.setActive(onScreen && !document.hidden);
++
++    const observer = new IntersectionObserver((entries) => {
++      onScreen = entries.some((entry) => entry.isIntersecting);
++      update();
++    });
++
++    observer.observe(stage);
++    document.addEventListener("visibilitychange", update);
++
++    const onMotion = () => scene.setReducedMotion(motion.matches);
++
++    motion.addEventListener("change", onMotion);
++
++    // Gestos (se ligados): a palma aberta roda o mapa e as duas mãos
++    // aproximam-no (o GestureControl escreve --ui-zoom no <html>)
++    const onAim = (event: Event) => {
++      scene.setAim((event as CustomEvent<AimDetail>).detail);
++    };
++
++    const readZoom = () => {
++      const value = Number.parseFloat(
++        document.documentElement.style.getPropertyValue("--ui-zoom"),
++      );
++
++      scene.setUiZoom(Number.isFinite(value) && value > 0 ? value : 1);
++    };
++
++    window.addEventListener(AIM_EVENT, onAim);
++
++    const zoomObserver = new MutationObserver(readZoom);
++
++    zoomObserver.observe(document.documentElement, {
++      attributes: true,
++      attributeFilter: ["style"],
++    });
++
++    return () => {
++      observer.disconnect();
++      zoomObserver.disconnect();
++      document.removeEventListener("visibilitychange", update);
++      motion.removeEventListener("change", onMotion);
++      window.removeEventListener(AIM_EVENT, onAim);
++
++      scene.dispose();
++      sceneRef.current = null;
++    };
++  }, [ready, canDraw]);
++
++  // O que a cena mostra segue o que está no ecrã
++  useEffect(() => {
++    const scene = sceneRef.current;
++
++    if (!scene) return;
++
++    scene.setData(nodes, edges);
++    scene.setMode(mode);
++    scene.setHiddenCategories(hidden);
++    scene.setMatches(matchSet);
++    scene.setSelected(selected);
++
++    // O painel ocupa o lado direito: o mapa desloca-se para não ficar tapado
++    const width = stageRef.current?.clientWidth ?? 0;
++
++    scene.setRightInset(selected && width >= 720 ? Math.min(390, width - 24) + 12 : 0);
++  }, [nodes, edges, mode, hidden, matchSet, selected, ready, canDraw]);
++
++  // Escolher uma nota (lista, pesquisa ou clique) leva a câmara até ela
++  useEffect(() => {
++    if (selected) {
++      sceneRef.current?.focus(selected);
++    }
++  }, [selected, ready, canDraw]);
++
++  // Esc fecha a nota aberta
++  useEffect(() => {
++    const onKeyDown = (event: globalThis.KeyboardEvent) => {
++      if (event.key !== "Escape") return;
++
++      const target = event.target as HTMLElement | null;
++
++      if (target?.tagName === "INPUT") return;
++
++      setSelected(null);
++    };
++
++    window.addEventListener("keydown", onKeyDown);
++
++    return () => window.removeEventListener("keydown", onKeyDown);
++  }, []);
++
++  // ---------------------------------------------------------
++  // Ações
++  // ---------------------------------------------------------
++
++  const choose = useCallback((id: string) => {
++    setSelected(id);
++    setQuery("");
++    setSearchOpen(false);
++
++    // Sem o foco na caixa, o Esc fecha a nota
++    if (document.activeElement instanceof HTMLElement) {
++      document.activeElement.blur();
++    }
++  }, []);
++
++  function toggleCategory(category: string) {
++    setHidden((previous) => {
++      const next = new Set(previous);
++
++      if (next.has(category)) {
++        next.delete(category);
++      } else {
++        next.add(category);
++      }
++
++      return next;
++    });
++  }
++
++  function onSearchKey(event: KeyboardEvent<HTMLInputElement>) {
++    if (event.key === "Enter" && results.length > 0) {
++      choose(results[0].id);
++    } else if (event.key === "Escape") {
++      if (query === "") {
++        setSelected(null);
++      }
++
++      setQuery("");
++      setSearchOpen(false);
++      event.currentTarget.blur();
++    }
++  }
++
++  // O título segue o ponteiro (escrito direto no elemento: sem re-renders)
++  function moveTooltip(event: ReactPointerEvent<HTMLDivElement>) {
++    const stage = stageRef.current;
++    const tip = tooltipRef.current;
++
++    if (!stage || !tip) return;
++
++    const rect = stage.getBoundingClientRect();
++
++    const x = Math.min(
++      event.clientX - rect.left + 16,
++      rect.width - tip.offsetWidth - 8,
++    );
++    const y = Math.min(
++      event.clientY - rect.top + 18,
++      rect.height - tip.offsetHeight - 8,
++    );
++
++    tip.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
++  }
++
++  const hoveredNode = hovered ? byId.get(hovered) : undefined;
++
++  let subtitle = "A carregar…";
++
++  if (graph?.status === "ok") {
++    subtitle = `${pluralNotes(graph.stats.notes)} · ${pluralLinks(graph.stats.links)}`;
++  } else if (graph) {
++    subtitle = "Cofre Obsidian";
++  } else if (error) {
++    subtitle = "Não foi possível carregar";
++  }
++
++  const loading = graph === null && error === null;
++
++  return (
++    <section className="kg-view">
++      <div className="kg-head">
++        <div>
++          <h2 className="kg-title">Conhecimento</h2>
++          <p className="kg-sub">{subtitle}</p>
++        </div>
++
++        {ready && (
++          <div className="kg-tools">
++            <div className="kg-search">
++              <input
++                type="search"
++                value={query}
++                placeholder="Pesquisar notas…"
++                aria-label="Pesquisar notas"
++                onChange={(event) => {
++                  setQuery(event.target.value);
++                  setSearchOpen(true);
++                }}
++                onFocus={() => setSearchOpen(true)}
++                onBlur={() => setSearchOpen(false)}
++                onKeyDown={onSearchKey}
++              />
++
++              {searchOpen && query.trim() !== "" && (
++                <ul
++                  className="kg-results"
++                  role="listbox"
++                  onPointerDown={(event) => event.preventDefault()}
++                >
++                  {results.length === 0 && (
++                    <li className="kg-none">Nenhuma nota encontrada.</li>
++                  )}
++
++                  {results.slice(0, MAX_RESULTS).map((node) => (
++                    <li key={node.id} role="option" aria-selected="false">
++                      <button type="button" onClick={() => choose(node.id)}>
++                        <span
++                          className="kg-dot"
++                          style={{ background: categoryColor(node.category) }}
++                          aria-hidden="true"
++                        />
++                        <span className="kg-result-title">{node.title}</span>
++                        <span className="kg-result-cat">
++                          {categoryLabel(node.category)}
++                        </span>
++                      </button>
++                    </li>
++                  ))}
++
++                  {results.length > MAX_RESULTS && (
++                    <li className="kg-none">
++                      + {results.length - MAX_RESULTS} (todas ficam
++                      destacadas)
++                    </li>
++                  )}
++                </ul>
++              )}
++            </div>
++
++            {canDraw && (
++              <div className="kg-mode" role="group" aria-label="Disposição">
++                <button
++                  type="button"
++                  className={mode === "galaxy" ? "on" : ""}
++                  aria-pressed={mode === "galaxy"}
++                  onClick={() => setMode("galaxy")}
++                >
++                  Galáxia
++                </button>
++
++                <button
++                  type="button"
++                  className={mode === "brain" ? "on" : ""}
++                  aria-pressed={mode === "brain"}
++                  onClick={() => setMode("brain")}
++                >
++                  Cérebro
++                </button>
++              </div>
++            )}
++
++            {canDraw && (
++              <button
++                type="button"
++                className="kg-button"
++                onClick={() => sceneRef.current?.overview()}
++              >
++                Recentrar
++              </button>
++            )}
++          </div>
++        )}
++
++        <button
++          type="button"
++          className="kg-button"
++          onClick={refresh}
++          disabled={loading || refreshing}
++        >
++          {refreshing ? "A atualizar…" : "Atualizar"}
++        </button>
++      </div>
++
++      <div
++        className="kg-stage"
++        ref={stageRef}
++        onPointerMove={moveTooltip}
++      >
++        {loading && (
++          <div className="kg-skeleton" aria-hidden="true">
++            <span />
++            <span />
++            <span />
++          </div>
++        )}
++
++        {error && (
++          <div className="kg-state">
++            <p>Não consegui carregar o conhecimento.</p>
++            <p className="kg-state-detail">{error}</p>
++
++            <button type="button" className="kg-button" onClick={refresh}>
++              Tentar outra vez
++            </button>
++          </div>
++        )}
++
++        {graph && graph.status !== "ok" && (
++          <div className="kg-state">
++            <p>{STATUS_TITLE[graph.status] ?? "Não consegui abrir o cofre."}</p>
++            <p className="kg-state-detail">{graph.message}</p>
++          </div>
++        )}
++
++        {ready && !canDraw && (
++          <div className="kg-fallback">
++            <p className="kg-warning" role="alert">
++              {broken
++                ? "O WebGL deixou de funcionar. Recarrega a página para ver o mapa 3D."
++                : "Este browser não tem WebGL, por isso não consigo desenhar o mapa 3D."}{" "}
++              As notas continuam acessíveis na lista.
++            </p>
++
++            <ul className="kg-list">
++              {(query.trim() ? results : nodes).map((node) => (
++                <li key={node.id}>
++                  <button type="button" onClick={() => choose(node.id)}>
++                    <span
++                      className="kg-dot"
++                      style={{ background: categoryColor(node.category) }}
++                      aria-hidden="true"
++                    />
++                    {node.title}
++                  </button>
++                </li>
++              ))}
++            </ul>
++          </div>
++        )}
++
++        {ready && canDraw && (
++          <>
++            <div
++              className="kg-tooltip"
++              ref={tooltipRef}
++              hidden={!hoveredNode}
++              aria-hidden="true"
++            >
++              {hoveredNode && (
++                <>
++                  <span
++                    className="kg-dot"
++                    style={{ background: categoryColor(hoveredNode.category) }}
++                  />
++                  <strong>{hoveredNode.title}</strong>
++                  <span className="kg-tip-meta">
++                    {categoryLabel(hoveredNode.category)} ·{" "}
++                    {pluralLinks(hoveredNode.links.length)}
++                  </span>
++                </>
++              )}
++            </div>
++
++            <div className="kg-legend">
++              {counts.map(([category, count]) => {
++                const off = hidden.has(category);
++
++                return (
++                  <button
++                    key={category}
++                    type="button"
++                    className={`kg-legend-item${off ? " off" : ""}`}
++                    aria-pressed={!off}
++                    title={off ? "Mostrar" : "Esconder"}
++                    onClick={() => toggleCategory(category)}
++                  >
++                    <span
++                      className="kg-dot"
++                      style={{ background: categoryColor(category) }}
++                      aria-hidden="true"
++                    />
++                    {categoryLabel(category)}
++                    <span className="kg-legend-count">{count}</span>
++                  </button>
++                );
++              })}
++
++              <p className="kg-hint">
++                Arrasta para rodar · scroll para aproximar · clica numa estrela
++              </p>
++            </div>
++          </>
++        )}
++
++        {ready && selected && (
++          <KnowledgeNotePanel
++            title={selected}
++            categories={categories}
++            onClose={() => setSelected(null)}
++            onOpen={setSelected}
++          />
++        )}
++      </div>
++    </section>
++  );
++}
++
++export default KnowledgeGraph;
+diff --git a/frontend/src/components/KnowledgeNotePanel.css b/frontend/src/components/KnowledgeNotePanel.css
+new file mode 100644
+index 0000000..827f049
+--- /dev/null
++++ b/frontend/src/components/KnowledgeNotePanel.css
+@@ -0,0 +1,261 @@
++/* =========================================================
++   PAINEL DA NOTA (vista do conhecimento)
++   ========================================================= */
++
++.kn-panel {
++  position: absolute;
++  top: 12px;
++  right: 12px;
++  bottom: 12px;
++  z-index: 5;
++  width: min(390px, calc(100% - 24px));
++  display: flex;
++  flex-direction: column;
++  border: 1px solid var(--border-strong);
++  border-radius: 12px;
++  background: linear-gradient(
++    180deg,
++    rgba(10, 20, 36, 0.93),
++    rgba(5, 10, 20, 0.93)
++  );
++  box-shadow: 0 0 40px rgba(0, 229, 255, 0.1);
++  backdrop-filter: blur(10px);
++  animation: kn-slide 0.3s ease-out;
++}
++
++@keyframes kn-slide {
++  from {
++    opacity: 0;
++    transform: translateX(14px);
++  }
++  to {
++    opacity: 1;
++    transform: none;
++  }
++}
++
++.kn-head {
++  display: flex;
++  align-items: flex-start;
++  justify-content: space-between;
++  gap: 12px;
++  padding: 16px 16px 12px;
++  border-bottom: 1px solid var(--border);
++}
++
++.kn-head-text {
++  min-width: 0;
++}
++
++.kn-chip {
++  --chip: var(--accent);
++  display: inline-block;
++  padding: 2px 9px;
++  border: 1px solid var(--chip);
++  border-radius: 999px;
++  background: color-mix(in srgb, var(--chip) 14%, transparent);
++  color: var(--chip);
++  font-family: var(--mono);
++  font-size: 10px;
++  letter-spacing: 0.16em;
++  text-transform: uppercase;
++}
++
++.kn-title {
++  margin: 8px 0 0;
++  font-size: 19px;
++  font-weight: 600;
++  line-height: 1.25;
++  color: var(--text);
++  overflow-wrap: anywhere;
++}
++
++.kn-meta {
++  margin: 4px 0 0;
++  font-family: var(--mono);
++  font-size: 10.5px;
++  letter-spacing: 0.06em;
++  color: var(--text-muted);
++}
++
++.kn-close {
++  flex: none;
++  width: 30px;
++  height: 30px;
++  display: grid;
++  place-items: center;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++  background: rgba(8, 16, 28, 0.7);
++  color: var(--text-muted);
++  cursor: pointer;
++  transition:
++    color 0.2s,
++    border-color 0.2s;
++}
++
++.kn-close:hover {
++  color: var(--text);
++  border-color: var(--border-strong);
++}
++
++.kn-body {
++  flex: 1;
++  min-height: 0;
++  overflow-y: auto;
++  padding: 14px 16px 18px;
++  font-size: 14px;
++}
++
++.kn-tags {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 6px;
++  margin: 0 0 12px;
++  padding: 0;
++  list-style: none;
++}
++
++.kn-tags li {
++  padding: 1px 8px;
++  border: 1px solid var(--border);
++  border-radius: 999px;
++  background: rgba(0, 229, 255, 0.06);
++  font-family: var(--mono);
++  font-size: 11px;
++  color: var(--text-muted);
++}
++
++.kn-empty,
++.kn-error {
++  margin: 0 0 12px;
++  font-size: 13px;
++  color: var(--text-muted);
++}
++
++.kn-error {
++  padding: 9px 12px;
++  border-left: 2px solid var(--danger);
++  border-radius: 4px;
++  background: rgba(239, 68, 68, 0.08);
++  color: #fecaca;
++}
++
++/* Ligações */
++
++.kn-links {
++  margin-top: 18px;
++  padding-top: 12px;
++  border-top: 1px solid var(--border);
++}
++
++.kn-links-title {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  margin: 0 0 8px;
++  font-family: var(--mono);
++  font-size: 10px;
++  font-weight: 400;
++  letter-spacing: 0.22em;
++  text-transform: uppercase;
++  color: var(--text-muted);
++}
++
++.kn-count {
++  padding: 1px 7px;
++  border: 1px solid var(--border);
++  border-radius: 999px;
++  letter-spacing: 0.08em;
++}
++
++.kn-link-list {
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  margin: 0;
++  padding: 0;
++  list-style: none;
++}
++
++.kn-link {
++  width: 100%;
++  display: flex;
++  align-items: center;
++  gap: 9px;
++  padding: 7px 8px;
++  border: 1px solid transparent;
++  border-radius: 7px;
++  background: transparent;
++  color: var(--text);
++  font: inherit;
++  font-size: 13.5px;
++  text-align: left;
++  cursor: pointer;
++  transition:
++    background 0.2s,
++    border-color 0.2s;
++}
++
++.kn-link:hover {
++  border-color: var(--border);
++  background: rgba(0, 229, 255, 0.06);
++}
++
++.kn-dot {
++  flex: none;
++  width: 8px;
++  height: 8px;
++  border-radius: 50%;
++  box-shadow: 0 0 8px currentColor;
++}
++
++/* A carregar */
++
++.kn-skeleton {
++  display: flex;
++  flex-direction: column;
++  gap: 10px;
++}
++
++.kn-skeleton span {
++  display: block;
++  height: 18px;
++  border-radius: 6px;
++  background: rgba(12, 22, 38, 0.8);
++  animation: breathe 1.4s ease-in-out infinite;
++}
++
++.kn-skeleton span:nth-child(2) {
++  width: 82%;
++  animation-delay: 0.15s;
++}
++
++.kn-skeleton span:nth-child(3) {
++  width: 60%;
++  animation-delay: 0.3s;
++}
++
++/* Scrollbar */
++
++.kn-body::-webkit-scrollbar {
++  width: 8px;
++}
++
++.kn-body::-webkit-scrollbar-thumb {
++  background: rgba(0, 229, 255, 0.2);
++  border-radius: 4px;
++}
++
++.kn-body::-webkit-scrollbar-thumb:hover {
++  background: rgba(0, 229, 255, 0.35);
++}
++
++@media (max-width: 640px) {
++  .kn-panel {
++    top: auto;
++    left: 12px;
++    width: auto;
++    height: 62%;
++  }
++}
+diff --git a/frontend/src/components/KnowledgeNotePanel.tsx b/frontend/src/components/KnowledgeNotePanel.tsx
+new file mode 100644
+index 0000000..6ff4585
+--- /dev/null
++++ b/frontend/src/components/KnowledgeNotePanel.tsx
+@@ -0,0 +1,171 @@
++import { useMemo } from "react";
++
++import "./KnowledgeNotePanel.css";
++import Markdown from "./Markdown";
++import { useKnowledgeNote } from "../hooks/useKnowledgeGraph";
++import { categoryColor, categoryLabel } from "../knowledge/categories";
++import { readableNote } from "../knowledge/text";
++
++type KnowledgeNotePanelProps = {
++  title: string;
++  // Categoria de cada nota (para pintar as ligações)
++  categories: ReadonlyMap<string, string>;
++  onClose: () => void;
++  // Saltar para outra nota
++  onOpen: (title: string) => void;
++};
++
++type LinkListProps = {
++  heading: string;
++  titles: string[];
++  categories: ReadonlyMap<string, string>;
++  onOpen: (title: string) => void;
++};
++
++function LinkList({ heading, titles, categories, onOpen }: LinkListProps) {
++  if (titles.length === 0) return null;
++
++  return (
++    <section className="kn-links">
++      <h4 className="kn-links-title">
++        <span>{heading}</span>
++        <span className="kn-count">{titles.length}</span>
++      </h4>
++
++      <ul className="kn-link-list">
++        {titles.map((title) => (
++          <li key={title}>
++            <button
++              type="button"
++              className="kn-link"
++              onClick={() => onOpen(title)}
++            >
++              <span
++                className="kn-dot"
++                style={{ background: categoryColor(categories.get(title) ?? "") }}
++                aria-hidden="true"
++              />
++              {title}
++            </button>
++          </li>
++        ))}
++      </ul>
++    </section>
++  );
++}
++
++function KnowledgeNotePanel({
++  title,
++  categories,
++  onClose,
++  onOpen,
++}: KnowledgeNotePanelProps) {
++  const { note, error, loading } = useKnowledgeNote(title);
++
++  const text = useMemo(
++    () => (note ? readableNote(note.content, note.title) : ""),
++    [note],
++  );
++
++  const category = note?.category ?? categories.get(title) ?? "";
++  const color = categoryColor(category);
++
++  return (
++    <aside className="kn-panel" aria-label={`Nota ${title}`}>
++      <header className="kn-head">
++        <div className="kn-head-text">
++          {category && (
++            <span
++              className="kn-chip"
++              style={{ ["--chip" as string]: color }}
++            >
++              {categoryLabel(category)}
++            </span>
++          )}
++
++          <h3 className="kn-title">{title}</h3>
++
++          {note && (
++            <p className="kn-meta">
++              {note.updated && <span>Atualizada {note.updated}</span>}
++            </p>
++          )}
++        </div>
++
++        <button
++          type="button"
++          className="kn-close"
++          aria-label="Fechar a nota"
++          onClick={onClose}
++        >
++          <svg
++            width="16"
++            height="16"
++            viewBox="0 0 24 24"
++            fill="none"
++            stroke="currentColor"
++            strokeWidth="2"
++            strokeLinecap="round"
++            aria-hidden="true"
++          >
++            <path d="M6 6l12 12M18 6L6 18" />
++          </svg>
++        </button>
++      </header>
++
++      <div className="kn-body" key={title}>
++        {loading && (
++          <div className="kn-skeleton" aria-hidden="true">
++            <span />
++            <span />
++            <span />
++          </div>
++        )}
++
++        {error && (
++          <p className="kn-error" role="alert">
++            {error}
++          </p>
++        )}
++
++        {note && (
++          <>
++            {note.tags.length > 0 && (
++              <ul className="kn-tags">
++                {note.tags.map((tag) => (
++                  <li key={tag}>#{tag}</li>
++                ))}
++              </ul>
++            )}
++
++            {text ? (
++              <Markdown text={text} />
++            ) : (
++              <p className="kn-empty">Esta nota ainda não tem texto.</p>
++            )}
++
++            {note.truncated && (
++              <p className="kn-empty">A nota é muito grande e foi cortada.</p>
++            )}
++
++            <LinkList
++              heading="Liga para"
++              titles={note.links}
++              categories={categories}
++              onOpen={onOpen}
++            />
++
++            <LinkList
++              heading="Referida por"
++              titles={note.backlinks}
++              categories={categories}
++              onOpen={onOpen}
++            />
++          </>
++        )}
++      </div>
++    </aside>
++  );
++}
++
++export default KnowledgeNotePanel;
+diff --git a/frontend/src/components/Sidebar.tsx b/frontend/src/components/Sidebar.tsx
+index be035a4..afbc69b 100644
+--- a/frontend/src/components/Sidebar.tsx
++++ b/frontend/src/components/Sidebar.tsx
+@@ -105,6 +105,21 @@ function Sidebar({
+         Memória
+       </button>
+ 
++      <button
++        type="button"
++        className={`side-item${view === "knowledge" ? " active" : ""}`}
++        onClick={() => onViewChange("knowledge")}
++      >
++        <Icon>
++          <circle cx="6" cy="7" r="2.2" />
++          <circle cx="18" cy="6" r="2.2" />
++          <circle cx="12" cy="18" r="2.2" />
++          <circle cx="19" cy="15" r="1.6" />
++          <path d="M8 7.4l8-1.1M7.2 9l3.7 7M14 17.4l3.8-1.5M17.6 7.8l1 5.8M8.1 7.6l7.7 7.2" />
++        </Icon>
++        Conhecimento
++      </button>
++
+       <p className="side-section">Atalhos</p>
+ 
+       <button
+diff --git a/frontend/src/hooks/useKnowledgeGraph.ts b/frontend/src/hooks/useKnowledgeGraph.ts
+new file mode 100644
+index 0000000..0bf458b
+--- /dev/null
++++ b/frontend/src/hooks/useKnowledgeGraph.ts
+@@ -0,0 +1,78 @@
++import { useCallback, useEffect, useState } from "react";
++
++import { fetchKnowledgeGraph, fetchKnowledgeNote } from "../services/knowledge";
++import { describeFailure } from "../utils/errors";
++import type { KnowledgeGraph, KnowledgeNote } from "../types";
++
++// O grafo do cofre. Ao atualizar, o grafo antigo fica no ecrã até
++// chegar o novo (a câmara não salta).
++export function useKnowledgeGraph() {
++  // null = ainda a carregar
++  const [graph, setGraph] = useState<KnowledgeGraph | null>(null);
++  const [error, setError] = useState<string | null>(null);
++  const [refreshing, setRefreshing] = useState(false);
++  const [attempt, setAttempt] = useState(0);
++
++  useEffect(() => {
++    const controller = new AbortController();
++
++    fetchKnowledgeGraph(controller.signal)
++      .then((data) => {
++        setGraph(data);
++        setError(null);
++        setRefreshing(false);
++      })
++      .catch((reason: unknown) => {
++        if (controller.signal.aborted) return;
++
++        setError(describeFailure(reason));
++        setRefreshing(false);
++      });
++
++    return () => controller.abort();
++  }, [attempt]);
++
++  const refresh = useCallback(() => {
++    setError(null);
++    setRefreshing(true);
++    setAttempt((value) => value + 1);
++  }, []);
++
++  return { graph, error, refreshing, refresh };
++}
++
++type NoteState = {
++  title: string;
++  note: KnowledgeNote | null;
++  error: string | null;
++};
++
++// A nota aberta no painel. Muda quando muda o título.
++export function useKnowledgeNote(title: string | null) {
++  const [state, setState] = useState<NoteState | null>(null);
++
++  useEffect(() => {
++    if (!title) return;
++
++    const controller = new AbortController();
++
++    fetchKnowledgeNote(title, controller.signal)
++      .then((note) => setState({ title, note, error: null }))
++      .catch((reason: unknown) => {
++        if (controller.signal.aborted) return;
++
++        setState({ title, note: null, error: describeFailure(reason) });
++      });
++
++    return () => controller.abort();
++  }, [title]);
++
++  // Só vale o que foi pedido para este título
++  const current = title !== null && state?.title === title ? state : null;
++
++  return {
++    note: current?.note ?? null,
++    error: current?.error ?? null,
++    loading: title !== null && current === null,
++  };
++}
+diff --git a/frontend/src/knowledge/categories.ts b/frontend/src/knowledge/categories.ts
+new file mode 100644
+index 0000000..be56599
+--- /dev/null
++++ b/frontend/src/knowledge/categories.ts
+@@ -0,0 +1,44 @@
++// Categorias do cofre (as mesmas do backend, em vault.py): nome e cor.
++// A cor é a da estrela no grafo e a da etiqueta no painel.
++
++export const CATEGORY_ORDER = [
++  "conhecimento",
++  "projetos",
++  "tecnologia",
++  "conceitos",
++];
++
++const LABELS: Record<string, string> = {
++  conhecimento: "Conhecimento",
++  projetos: "Projetos",
++  tecnologia: "Tecnologia",
++  conceitos: "Conceitos",
++};
++
++const COLORS: Record<string, string> = {
++  conhecimento: "#00e5ff",
++  projetos: "#ff8a3d",
++  tecnologia: "#4d9dff",
++  conceitos: "#b79cff",
++};
++
++const FALLBACK_COLOR = "#7f93aa";
++
++export function categoryLabel(category: string): string {
++  return LABELS[category] ?? category;
++}
++
++export function categoryColor(category: string): string {
++  return COLORS[category] ?? FALLBACK_COLOR;
++}
++
++// "#rrggbb" -> [r, g, b] com valores de 0 a 1
++export function hexToRgb(hex: string): [number, number, number] {
++  const value = Number.parseInt(hex.slice(1), 16);
++
++  return [
++    ((value >> 16) & 255) / 255,
++    ((value >> 8) & 255) / 255,
++    (value & 255) / 255,
++  ];
++}
+diff --git a/frontend/src/knowledge/layout.ts b/frontend/src/knowledge/layout.ts
+new file mode 100644
+index 0000000..bb42546
+--- /dev/null
++++ b/frontend/src/knowledge/layout.ts
+@@ -0,0 +1,374 @@
++// Posições das estrelas no espaço 3D: galáxia ou cérebro.
++//
++// São funções puras e determinísticas: a mesma nota fica sempre no mesmo
++// sítio (a posição nasce do título), por isso atualizar o grafo não
++// baralha o mapa.
++
++import { CATEGORY_ORDER } from "./categories";
++
++export type LayoutMode = "galaxy" | "brain";
++
++export type LayoutInput = {
++  ids: string[];
++  categories: string[];
++  // Quantas ligações tem cada nota
++  degrees: number[];
++  // Pares de índices (nota A, nota B)
++  edges: [number, number][];
++};
++
++export type LayoutResult = {
++  // x, y, z de cada nota, uma a seguir à outra
++  positions: Float32Array;
++  // Distância da nota mais afastada ao centro
++  radius: number;
++};
++
++// =========================================================
++// ALEATÓRIO COM SEMENTE
++// =========================================================
++
++function hash(text: string): number {
++  let value = 2166136261;
++
++  for (let index = 0; index < text.length; index += 1) {
++    value ^= text.charCodeAt(index);
++    value = Math.imul(value, 16777619);
++  }
++
++  return value >>> 0;
++}
++
++function seeded(seed: number): () => number {
++  let state = seed >>> 0;
++
++  return () => {
++    state = (state + 0x6d2b79f5) >>> 0;
++
++    let t = state;
++
++    t = Math.imul(t ^ (t >>> 15), t | 1);
++    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
++
++    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
++  };
++}
++
++// Valor entre -1 e 1, mais perto de 0 do que dos extremos
++function bell(random: () => number): number {
++  return (random() + random() + random() - 1.5) / 1.5;
++}
++
++function clamp(value: number, min: number, max: number): number {
++  return Math.max(min, Math.min(max, value));
++}
++
++// =========================================================
++// TAMANHO E AFASTAMENTO
++// =========================================================
++
++// Um cofre pequeno ocupa menos espaço (e as estrelas ficam do tamanho certo)
++export function worldRadius(count: number): number {
++  return 28 + 112 * Math.min(1, Math.sqrt(count / 400));
++}
++
++// Afasta as estrelas que ficaram coladas umas às outras
++function separate(positions: Float32Array, minDistance: number) {
++  const count = positions.length / 3;
++
++  if (count < 2) return;
++
++  const limit = minDistance * minDistance;
++
++  for (let pass = 0; pass < 3; pass += 1) {
++    const grid = new Map<number, number[]>();
++
++    const cellOf = (value: number) => Math.floor(value / minDistance);
++
++    const keyOf = (x: number, y: number, z: number) =>
++      (((x + 512) & 1023) << 20) | (((y + 512) & 1023) << 10) | ((z + 512) & 1023);
++
++    for (let index = 0; index < count; index += 1) {
++      const key = keyOf(
++        cellOf(positions[index * 3]),
++        cellOf(positions[index * 3 + 1]),
++        cellOf(positions[index * 3 + 2]),
++      );
++
++      const cell = grid.get(key);
++
++      if (cell) {
++        cell.push(index);
++      } else {
++        grid.set(key, [index]);
++      }
++    }
++
++    for (let a = 0; a < count; a += 1) {
++      const cx = cellOf(positions[a * 3]);
++      const cy = cellOf(positions[a * 3 + 1]);
++      const cz = cellOf(positions[a * 3 + 2]);
++
++      for (let dx = -1; dx <= 1; dx += 1) {
++        for (let dy = -1; dy <= 1; dy += 1) {
++          for (let dz = -1; dz <= 1; dz += 1) {
++            const cell = grid.get(keyOf(cx + dx, cy + dy, cz + dz));
++
++            if (!cell) continue;
++
++            for (const b of cell) {
++              if (b <= a) continue;
++
++              let vx = positions[b * 3] - positions[a * 3];
++              let vy = positions[b * 3 + 1] - positions[a * 3 + 1];
++              let vz = positions[b * 3 + 2] - positions[a * 3 + 2];
++
++              let squared = vx * vx + vy * vy + vz * vz;
++
++              if (squared >= limit) continue;
++
++              // Exatamente no mesmo sítio: escolhe uma direção
++              if (squared < 1e-9) {
++                const random = seeded(a * 7919 + b);
++
++                vx = random() - 0.5;
++                vy = random() - 0.5;
++                vz = random() - 0.5;
++                squared = vx * vx + vy * vy + vz * vz + 1e-9;
++              }
++
++              const distance = Math.sqrt(squared);
++              const push = (minDistance - distance) / 2 / distance;
++
++              positions[a * 3] -= vx * push;
++              positions[a * 3 + 1] -= vy * push;
++              positions[a * 3 + 2] -= vz * push;
++              positions[b * 3] += vx * push;
++              positions[b * 3 + 1] += vy * push;
++              positions[b * 3 + 2] += vz * push;
++            }
++          }
++        }
++      }
++    }
++  }
++}
++
++function measure(positions: Float32Array): number {
++  let farthest = 0;
++
++  for (let index = 0; index < positions.length; index += 3) {
++    farthest = Math.max(
++      farthest,
++      Math.hypot(positions[index], positions[index + 1], positions[index + 2]),
++    );
++  }
++
++  return farthest;
++}
++
++// =========================================================
++// GALÁXIA
++// As notas mais ligadas ficam no centro (o "bojo"); as outras
++// espalham-se em braços em espiral, um por categoria.
++// =========================================================
++
++const TWIST = 3.4;
++
++function galaxy(input: LayoutInput): LayoutResult {
++  const { ids, categories, degrees, edges } = input;
++  const count = ids.length;
++  const radius = worldRadius(count);
++  const arms = CATEGORY_ORDER.length;
++
++  // Posição de cada nota por ordem de ligações (0 = a mais ligada)
++  const order = [...ids.keys()].sort(
++    (a, b) => degrees[b] - degrees[a] || (ids[a] < ids[b] ? -1 : 1),
++  );
++
++  const rank = new Float32Array(count);
++
++  order.forEach((index, position) => {
++    rank[index] = count > 1 ? position / (count - 1) : 0;
++  });
++
++  const angle = new Float32Array(count);
++  const distance = new Float32Array(count);
++  const thickness = new Float32Array(count);
++  const positions = new Float32Array(count * 3);
++
++  for (let index = 0; index < count; index += 1) {
++    const random = seeded(hash(ids[index]));
++
++    const known = CATEGORY_ORDER.indexOf(categories[index]);
++    const arm = known >= 0 ? known : hash(categories[index]) % arms;
++
++    const fraction = 0.05 + 0.95 * Math.pow(rank[index], 0.6);
++
++    distance[index] = clamp(
++      radius * (fraction + 0.04 * bell(random)),
++      radius * 0.03,
++      radius,
++    );
++
++    const scatter = 0.22 + 0.5 * (1 - fraction);
++
++    angle[index] =
++      (arm * Math.PI * 2) / arms +
++      (distance[index] / radius) * TWIST +
++      scatter * bell(random);
++
++    thickness[index] =
++      radius * (0.03 + 0.1 * (1 - fraction) * (1 - fraction)) * bell(random);
++  }
++
++  // Notas ligadas aproximam-se em ângulo (sem se juntarem todas)
++  const neighbors: number[][] = ids.map(() => []);
++
++  for (const [a, b] of edges) {
++    neighbors[a].push(b);
++    neighbors[b].push(a);
++  }
++
++  const next = new Float32Array(count);
++
++  for (let pass = 0; pass < 5; pass += 1) {
++    for (let index = 0; index < count; index += 1) {
++      const list = neighbors[index];
++
++      if (list.length === 0) {
++        next[index] = angle[index];
++        continue;
++      }
++
++      let sin = 0;
++      let cos = 0;
++
++      for (const other of list) {
++        sin += Math.sin(angle[other]);
++        cos += Math.cos(angle[other]);
++      }
++
++      let difference = Math.atan2(sin, cos) - angle[index];
++
++      while (difference > Math.PI) difference -= Math.PI * 2;
++      while (difference < -Math.PI) difference += Math.PI * 2;
++
++      next[index] = angle[index] + 0.2 * difference;
++    }
++
++    angle.set(next);
++  }
++
++  for (let index = 0; index < count; index += 1) {
++    positions[index * 3] = distance[index] * Math.cos(angle[index]);
++    positions[index * 3 + 1] = thickness[index];
++    positions[index * 3 + 2] = distance[index] * Math.sin(angle[index]);
++  }
++
++  separate(positions, 2.4 + 2 * (radius / 140));
++
++  return { positions, radius: measure(positions) };
++}
++
++// =========================================================
++// CÉREBRO
++// Dois hemisférios (esquerdo: tecnologia e conceitos; direito:
++// conhecimento e projetos), cada um dividido em frente e trás.
++// As notas ficam no "córtex"; as mais ligadas mais fundo.
++// =========================================================
++
++type Lobe = { side: number; half: number };
++
++const LOBES: Record<string, Lobe> = {
++  tecnologia: { side: -1, half: 1 },
++  conceitos: { side: -1, half: -1 },
++  conhecimento: { side: 1, half: 1 },
++  projetos: { side: 1, half: -1 },
++};
++
++const GOLDEN_ANGLE = 2.399963229728653;
++
++function lobeOf(category: string): Lobe {
++  const known = LOBES[category];
++
++  if (known) return known;
++
++  const seed = hash(category);
++
++  return { side: seed & 1 ? 1 : -1, half: seed & 2 ? 1 : -1 };
++}
++
++function brain(input: LayoutInput): LayoutResult {
++  const { ids, categories, degrees } = input;
++  const count = ids.length;
++  const radius = worldRadius(count);
++
++  const rx = radius * 0.4;
++  const ry = radius * 0.46;
++  const rz = radius * 0.68;
++  const gap = radius * 0.04;
++
++  const maxDegree = Math.max(1, ...degrees);
++
++  // As notas de cada lóbulo, ordenadas pelo título (espalha-as por igual)
++  const groups = new Map<string, number[]>();
++
++  ids.forEach((_, index) => {
++    const lobe = lobeOf(categories[index]);
++    const key = `${lobe.side}:${lobe.half}`;
++    const list = groups.get(key);
++
++    if (list) {
++      list.push(index);
++    } else {
++      groups.set(key, [index]);
++    }
++  });
++
++  const positions = new Float32Array(count * 3);
++
++  for (const [key, members] of groups) {
++    const [side, half] = key.split(":").map(Number);
++
++    members.sort((a, b) => hash(ids[a]) - hash(ids[b]));
++
++    members.forEach((index, order) => {
++      const random = seeded(hash(ids[index]));
++
++      const t = (order + 0.5) / members.length;
++      const cosPolar = 0.98 - 0.96 * t;
++      const sinPolar = Math.sqrt(1 - cosPolar * cosPolar);
++      const phi = order * GOLDEN_ANGLE;
++
++      let dx = sinPolar * Math.cos(phi);
++      const dy = sinPolar * Math.sin(phi);
++      const dz = half * cosPolar;
++
++      // A face de dentro de cada hemisfério é achatada, como no cérebro
++      if (dx * side < 0) {
++        dx *= 0.3;
++      }
++
++      const fold = 1 + 0.045 * Math.sin(6 * phi + 9 * cosPolar);
++      const hub = Math.sqrt(degrees[index] / maxDegree);
++
++      const depth = clamp(0.9 + 0.08 * bell(random) - 0.55 * hub, 0.25, 1.02);
++
++      positions[index * 3] = side * (rx + gap) + rx * dx * depth * fold;
++      positions[index * 3 + 1] = ry * dy * depth * fold;
++      positions[index * 3 + 2] = rz * dz * depth * fold;
++    });
++  }
++
++  separate(positions, 2.4 + 2 * (radius / 140));
++
++  return { positions, radius: measure(positions) };
++}
++
++export function computeLayout(
++  mode: LayoutMode,
++  input: LayoutInput,
++): LayoutResult {
++  return mode === "brain" ? brain(input) : galaxy(input);
++}
+diff --git a/frontend/src/knowledge/scene.ts b/frontend/src/knowledge/scene.ts
+new file mode 100644
+index 0000000..6ccb74d
+--- /dev/null
++++ b/frontend/src/knowledge/scene.ts
+@@ -0,0 +1,1408 @@
++// Cena 3D do cofre (Three.js): cada nota é uma estrela e cada ligação
++// [[ ]] é uma linha.
++//
++// Esta classe não sabe nada de React. O componente KnowledgeGraph cria-a,
++// diz-lhe o que mostrar (setData, setMode, setSelected...) e ela avisa
++// quando alguém passa o rato ou clica numa estrela.
++//
++// Desempenho: as estrelas são um só InstancedMesh, os brilhos um só
++// Points e as ligações um só LineSegments (3 chamadas de desenho para
++// o cofre todo). Só desenha quando há alguma coisa a mudar, e pára por
++// completo quando a vista não está visível.
++
++import {
++  AdditiveBlending,
++  BufferAttribute,
++  BufferGeometry,
++  Color,
++  DoubleSide,
++  DynamicDrawUsage,
++  IcosahedronGeometry,
++  InstancedBufferAttribute,
++  InstancedMesh,
++  LineBasicMaterial,
++  LineSegments,
++  Mesh,
++  MeshBasicMaterial,
++  PerspectiveCamera,
++  Points,
++  PointsMaterial,
++  RingGeometry,
++  Scene,
++  ShaderMaterial,
++  Spherical,
++  Vector3,
++  WebGLRenderer,
++} from "three";
++import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
++
++import { categoryColor, hexToRgb } from "./categories";
++import { computeLayout } from "./layout";
++import type { LayoutMode, LayoutResult } from "./layout";
++
++// =========================================================
++// AFINAÇÃO
++// =========================================================
++
++const FOV = 55;
++
++// Distância de enquadramento, em raios do mapa
++const FIT = 2.35;
++
++// Tamanho das estrelas: nota sem ligações .. a mais ligada
++const STAR_MIN = 1.1;
++const STAR_MAX = 3.7;
++
++// O brilho à volta de cada estrela, em diâmetros da estrela
++const GLOW_SIZE = 7.5;
++
++// Quanto escurecem as notas que não estão em foco
++const DIM = 0.2;
++
++// Rotação lenta automática (a unidade é a do OrbitControls)
++const AUTO_ROTATE_SPEED = 0.45;
++const AUTO_ROTATE_RESUME_MS = 3500;
++
++// Duração da mudança galáxia <-> cérebro e do voo até uma nota
++const TRANSITION_MS = 1500;
++const FLIGHT_MS = 900;
++
++// Gestos: velocidade com que a palma aberta roda o mapa (rad/s)
++const AIM_DEAD_ZONE = 0.14;
++const AIM_YAW_SPEED = 1.3;
++const AIM_PITCH_SPEED = 0.8;
++
++const ACCENT = hexToRgb("#bff6ff");
++
++// =========================================================
++// SOMBREADORES DO BRILHO
++// =========================================================
++
++const GLOW_VERTEX = /* glsl */ `
++  attribute vec3 aColor;
++  attribute float aSize;
++  attribute float aAlpha;
++  attribute float aPhase;
++
++  uniform float uTime;
++  uniform float uScale;
++
++  varying vec3 vColor;
++  varying float vAlpha;
++
++  void main() {
++    vec4 view = modelViewMatrix * vec4(position, 1.0);
++    float pulse = 0.9 + 0.1 * sin(uTime * 1.4 + aPhase);
++
++    gl_PointSize = min(aSize * pulse * uScale / max(-view.z, 1.0), 220.0);
++    gl_Position = projectionMatrix * view;
++
++    vColor = aColor;
++    vAlpha = aAlpha;
++  }
++`;
++
++const GLOW_FRAGMENT = /* glsl */ `
++  varying vec3 vColor;
++  varying float vAlpha;
++
++  void main() {
++    float distance = length(gl_PointCoord - vec2(0.5)) * 2.0;
++
++    if (distance > 1.0) discard;
++
++    float falloff = 1.0 - distance;
++    float alpha = falloff * falloff * vAlpha;
++
++    gl_FragColor = vec4(vColor * (0.55 + 0.9 * falloff), alpha);
++  }
++`;
++
++// =========================================================
++// TIPOS
++// =========================================================
++
++export type SceneNode = { id: string; category: string };
++export type SceneEdge = { source: string; target: string };
++
++export type SceneCallbacks = {
++  // O rato passou para outra estrela (ou saiu de todas)
++  onHover: (id: string | null) => void;
++  // Clique numa estrela, ou no vazio (null)
++  onSelect: (id: string | null) => void;
++  // O browser tirou o WebGL à página
++  onContextLost?: () => void;
++};
++
++type Flight = {
++  start: number;
++  // Se existirem, o ângulo de visão também muda durante o voo
++  fromDirection?: Vector3;
++  toDirection?: Vector3;
++  fromTarget: Vector3;
++  toTarget: Vector3;
++  fromDistance: number;
++  toDistance: number;
++};
++
++type Transition = {
++  start: number;
++  from: Float32Array;
++  to: Float32Array;
++};
++
++function ease(t: number): number {
++  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
++}
++
++function clamp(value: number, min: number, max: number): number {
++  return Math.max(min, Math.min(max, value));
++}
++
++// =========================================================
++// A CENA
++// =========================================================
++
++export class GalaxyScene {
++  // Há WebGL neste browser?
++  static isSupported(): boolean {
++    try {
++      const canvas = document.createElement("canvas");
++      const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
++
++      if (!gl) return false;
++
++      gl.getExtension("WEBGL_lose_context")?.loseContext();
++
++      return true;
++    } catch {
++      return false;
++    }
++  }
++
++  private readonly container: HTMLElement;
++  private readonly callbacks: SceneCallbacks;
++  private readonly renderer: WebGLRenderer;
++  private readonly canvas: HTMLCanvasElement;
++  private readonly scene = new Scene();
++  private readonly camera = new PerspectiveCamera(FOV, 1, 0.5, 6000);
++  private readonly controls: OrbitControls;
++
++  private readonly sphere = new IcosahedronGeometry(1, 2);
++  private readonly coreMaterial = new MeshBasicMaterial({ color: 0xffffff });
++  private readonly glowMaterial: ShaderMaterial;
++  private readonly lineMaterial = new LineBasicMaterial({
++    vertexColors: true,
++    transparent: true,
++    blending: AdditiveBlending,
++    depthWrite: false,
++  });
++  private readonly ring: Mesh;
++  private readonly dust: Points;
++
++  private cores: InstancedMesh | null = null;
++  private glow: Points | null = null;
++  private lines: LineSegments | null = null;
++
++  // Dados
++  private ids: string[] = [];
++  private categories: string[] = [];
++  private degrees: number[] = [];
++  private pairs: [number, number][] = [];
++  private neighbors: number[][] = [];
++  private indexOf = new Map<string, number>();
++  private baseRadius = new Float32Array(0);
++  private linear = new Float32Array(0);
++  private srgb = new Float32Array(0);
++  private positions = new Float32Array(0);
++  private edgePositions = new Float32Array(0);
++  private edgeColors = new Float32Array(0);
++  private signature = "";
++
++  // Disposição
++  private mode: LayoutMode = "galaxy";
++  private layouts: Partial<Record<LayoutMode, LayoutResult>> = {};
++  private radius = 100;
++  private transition: Transition | null = null;
++  private flight: Flight | null = null;
++
++  // Estado visual
++  private selectedId: string | null = null;
++  private matchIds: ReadonlySet<string> | null = null;
++  private hidden: ReadonlySet<string> = new Set();
++  private selected = -1;
++  private hovered = -1;
++  private matches: Set<number> | null = null;
++
++  // Ciclo de desenho
++  private active = false;
++  private disposed = false;
++  private dirty = true;
++  private reducedMotion: boolean;
++  private lastFrame = 0;
++  private startedAt = performance.now();
++  private pickPending = false;
++  private lastPick = 0;
++
++  // Interação
++  private pointer = { x: 0, y: 0, inside: false };
++  private press: { x: number; y: number; time: number } | null = null;
++  private interacting = false;
++  private resumeAt = 0;
++  private aim: { x: number; y: number } | null = null;
++  private uiZoom = 1;
++  private inset = 0;
++  private insetTarget = 0;
++  private resizeObserver: ResizeObserver;
++
++  // Objetos reutilizados (evitam lixo a cada fotograma)
++  private readonly temp = new Vector3();
++  private readonly offset = new Vector3();
++  private readonly spherical = new Spherical();
++  private readonly fromColor = new Color();
++
++  constructor(
++    container: HTMLElement,
++    callbacks: SceneCallbacks,
++    reducedMotion: boolean,
++  ) {
++    this.container = container;
++    this.callbacks = callbacks;
++    this.reducedMotion = reducedMotion;
++
++    this.renderer = new WebGLRenderer({
++      antialias: true,
++      alpha: true,
++      powerPreference: "high-performance",
++    });
++
++    this.renderer.setClearColor(0x000000, 0);
++    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
++
++    this.canvas = this.renderer.domElement;
++    this.canvas.className = "kg-canvas";
++    container.appendChild(this.canvas);
++
++    this.glowMaterial = new ShaderMaterial({
++      uniforms: { uTime: { value: 0 }, uScale: { value: 1 } },
++      vertexShader: GLOW_VERTEX,
++      fragmentShader: GLOW_FRAGMENT,
++      transparent: true,
++      depthWrite: false,
++      blending: AdditiveBlending,
++    });
++
++    this.controls = new OrbitControls(this.camera, this.canvas);
++    this.controls.enableDamping = true;
++    this.controls.dampingFactor = 0.07;
++    this.controls.enablePan = false;
++    this.controls.rotateSpeed = 0.6;
++    this.controls.zoomSpeed = 0.9;
++    this.controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
++    this.controls.autoRotate = !reducedMotion;
++
++    this.controls.addEventListener("start", this.onControlsStart);
++    this.controls.addEventListener("end", this.onControlsEnd);
++    this.controls.addEventListener("change", this.markDirty);
++
++    this.dust = this.createDust();
++    this.scene.add(this.dust);
++
++    this.ring = new Mesh(
++      new RingGeometry(0.82, 1, 64),
++      new MeshBasicMaterial({
++        color: 0xbff6ff,
++        transparent: true,
++        opacity: 0.85,
++        depthTest: false,
++        side: DoubleSide,
++      }),
++    );
++    this.ring.renderOrder = 10;
++    this.ring.visible = false;
++    this.scene.add(this.ring);
++
++    this.canvas.addEventListener("pointermove", this.onPointerMove);
++    this.canvas.addEventListener("pointerdown", this.onPointerDown);
++    this.canvas.addEventListener("pointerup", this.onPointerUp);
++    this.canvas.addEventListener("pointerleave", this.onPointerLeave);
++    this.canvas.addEventListener("webglcontextlost", this.onContextLost);
++    this.canvas.addEventListener("webglcontextrestored", this.markDirty);
++
++    this.resizeObserver = new ResizeObserver(() => this.resize());
++    this.resizeObserver.observe(container);
++
++    this.resize();
++    this.fitCamera();
++    this.setActive(true);
++  }
++
++  // =======================================================
++  // DADOS
++  // =======================================================
++
++  setData(nodes: SceneNode[], edges: SceneEdge[]) {
++    const signature =
++      nodes.map((node) => `${node.id}|${node.category}`).join("\n") +
++      "\n#\n" +
++      edges.map((edge) => `${edge.source}>${edge.target}`).join("\n");
++
++    if (signature === this.signature) return;
++
++    const hadData = this.ids.length > 0;
++
++    this.signature = signature;
++    this.clearData();
++
++    this.ids = nodes.map((node) => node.id);
++    this.categories = nodes.map((node) => node.category);
++    this.indexOf = new Map(this.ids.map((id, index) => [id, index]));
++    this.degrees = this.ids.map(() => 0);
++    this.neighbors = this.ids.map(() => []);
++    this.pairs = [];
++
++    for (const edge of edges) {
++      const a = this.indexOf.get(edge.source);
++      const b = this.indexOf.get(edge.target);
++
++      if (a === undefined || b === undefined || a === b) continue;
++
++      this.pairs.push([a, b]);
++      this.degrees[a] += 1;
++      this.degrees[b] += 1;
++      this.neighbors[a].push(b);
++      this.neighbors[b].push(a);
++    }
++
++    const count = this.ids.length;
++    const maxDegree = Math.max(1, ...this.degrees);
++
++    this.baseRadius = new Float32Array(count);
++    this.linear = new Float32Array(count * 3);
++    this.srgb = new Float32Array(count * 3);
++
++    for (let index = 0; index < count; index += 1) {
++      const hex = categoryColor(this.categories[index]);
++      const [r, g, b] = hexToRgb(hex);
++
++      this.srgb.set([r, g, b], index * 3);
++
++      this.fromColor.set(hex);
++      this.linear.set(
++        [this.fromColor.r, this.fromColor.g, this.fromColor.b],
++        index * 3,
++      );
++    }
++
++    this.layouts = {};
++
++    const layout = this.layoutFor(this.mode);
++
++    this.positions = new Float32Array(layout.positions);
++    this.radius = Math.max(layout.radius, 30);
++
++    // Cofres pequenos têm estrelas um pouco mais pequenas
++    const unit = 0.6 + 0.4 * Math.min(1, this.radius / 140);
++
++    for (let index = 0; index < count; index += 1) {
++      const share = Math.sqrt(this.degrees[index] / maxDegree);
++
++      this.baseRadius[index] = (STAR_MIN + (STAR_MAX - STAR_MIN) * share) * unit;
++    }
++
++    this.buildMeshes();
++    this.resolveState();
++    this.refresh();
++
++    if (!hadData) {
++      this.fitCamera();
++    }
++  }
++
++  private layoutFor(mode: LayoutMode): LayoutResult {
++    const cached = this.layouts[mode];
++
++    if (cached) return cached;
++
++    const result = computeLayout(mode, {
++      ids: this.ids,
++      categories: this.categories,
++      degrees: this.degrees,
++      edges: this.pairs,
++    });
++
++    this.layouts[mode] = result;
++
++    return result;
++  }
++
++  private clearData() {
++    this.transition = null;
++    this.flight = null;
++
++    if (this.cores) {
++      this.scene.remove(this.cores);
++      this.cores.dispose();
++      this.cores = null;
++    }
++
++    if (this.glow) {
++      this.scene.remove(this.glow);
++      this.glow.geometry.dispose();
++      this.glow = null;
++    }
++
++    if (this.lines) {
++      this.scene.remove(this.lines);
++      this.lines.geometry.dispose();
++      this.lines = null;
++    }
++  }
++
++  private buildMeshes() {
++    const count = this.ids.length;
++
++    if (count === 0) return;
++
++    // Estrelas
++    const cores = new InstancedMesh(this.sphere, this.coreMaterial, count);
++
++    cores.instanceMatrix.setUsage(DynamicDrawUsage);
++    cores.instanceColor = new InstancedBufferAttribute(
++      new Float32Array(count * 3),
++      3,
++    );
++    cores.instanceColor.setUsage(DynamicDrawUsage);
++    cores.frustumCulled = false;
++
++    const matrices = cores.instanceMatrix.array as Float32Array;
++
++    for (let index = 0; index < count; index += 1) {
++      matrices[index * 16 + 15] = 1;
++    }
++
++    this.cores = cores;
++    this.scene.add(cores);
++
++    // Brilho
++    const geometry = new BufferGeometry();
++    const position = new BufferAttribute(this.positions, 3);
++    const phase = new Float32Array(count);
++
++    position.setUsage(DynamicDrawUsage);
++
++    for (let index = 0; index < count; index += 1) {
++      phase[index] = (index * 2.399963) % (Math.PI * 2);
++    }
++
++    geometry.setAttribute("position", position);
++    geometry.setAttribute(
++      "aColor",
++      new BufferAttribute(new Float32Array(count * 3), 3).setUsage(
++        DynamicDrawUsage,
++      ),
++    );
++    geometry.setAttribute(
++      "aSize",
++      new BufferAttribute(new Float32Array(count), 1).setUsage(
++        DynamicDrawUsage,
++      ),
++    );
++    geometry.setAttribute(
++      "aAlpha",
++      new BufferAttribute(new Float32Array(count), 1).setUsage(
++        DynamicDrawUsage,
++      ),
++    );
++    geometry.setAttribute("aPhase", new BufferAttribute(phase, 1));
++
++    this.glow = new Points(geometry, this.glowMaterial);
++    this.glow.frustumCulled = false;
++    this.scene.add(this.glow);
++
++    // Ligações
++    if (this.pairs.length > 0) {
++      const lines = new BufferGeometry();
++
++      this.edgePositions = new Float32Array(this.pairs.length * 6);
++      this.edgeColors = new Float32Array(this.pairs.length * 6);
++
++      lines.setAttribute(
++        "position",
++        new BufferAttribute(this.edgePositions, 3).setUsage(DynamicDrawUsage),
++      );
++      lines.setAttribute(
++        "color",
++        new BufferAttribute(this.edgeColors, 3).setUsage(DynamicDrawUsage),
++      );
++
++      this.lines = new LineSegments(lines, this.lineMaterial);
++      this.lines.frustumCulled = false;
++      this.scene.add(this.lines);
++    }
++  }
++
++  // Fundo de estrelas distantes, só para dar profundidade
++  private createDust(): Points {
++    const count = 700;
++    const array = new Float32Array(count * 3);
++
++    let seed = 1234567;
++
++    const random = () => {
++      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
++
++      return seed / 4294967296;
++    };
++
++    for (let index = 0; index < count; index += 1) {
++      const distance = 1200 + random() * 1800;
++      const theta = random() * Math.PI * 2;
++      const phi = Math.acos(2 * random() - 1);
++
++      array[index * 3] = distance * Math.sin(phi) * Math.cos(theta);
++      array[index * 3 + 1] = distance * Math.cos(phi);
++      array[index * 3 + 2] = distance * Math.sin(phi) * Math.sin(theta);
++    }
++
++    const geometry = new BufferGeometry();
++
++    geometry.setAttribute("position", new BufferAttribute(array, 3));
++
++    const points = new Points(
++      geometry,
++      new PointsMaterial({
++        color: 0x7fb6ff,
++        size: 1.4,
++        sizeAttenuation: false,
++        transparent: true,
++        opacity: 0.5,
++        depthWrite: false,
++      }),
++    );
++
++    points.frustumCulled = false;
++
++    return points;
++  }
++
++  // =======================================================
++  // ESTADO VISUAL (selecionada, pesquisa, categorias)
++  // =======================================================
++
++  setSelected(id: string | null) {
++    if (id === this.selectedId) return;
++
++    this.selectedId = id;
++    this.resolveState();
++    this.refresh();
++  }
++
++  setMatches(ids: ReadonlySet<string> | null) {
++    this.matchIds = ids && ids.size > 0 ? ids : null;
++    this.resolveState();
++    this.refresh();
++  }
++
++  setHiddenCategories(hidden: ReadonlySet<string>) {
++    this.hidden = hidden;
++    this.refresh();
++  }
++
++  // Os ids guardam-se como texto; os índices voltam a calcular-se
++  // sempre que os dados mudam
++  private resolveState() {
++    this.selected =
++      this.selectedId === null ? -1 : (this.indexOf.get(this.selectedId) ?? -1);
++
++    if (this.matchIds === null) {
++      this.matches = null;
++
++      return;
++    }
++
++    const found = new Set<number>();
++
++    for (const id of this.matchIds) {
++      const index = this.indexOf.get(id);
++
++      if (index !== undefined) found.add(index);
++    }
++
++    this.matches = found.size > 0 ? found : null;
++  }
++
++  private isHidden(index: number): boolean {
++    return this.hidden.has(this.categories[index]);
++  }
++
++  // As notas em destaque: a selecionada e as ligadas a ela, ou as da pesquisa
++  private focusSet(): Set<number> | null {
++    if (this.selected >= 0) {
++      return new Set([this.selected, ...this.neighbors[this.selected]]);
++    }
++
++    return this.matches;
++  }
++
++  private scaleOf(index: number): number {
++    if (this.isHidden(index)) return 0;
++
++    let scale = this.baseRadius[index];
++
++    if (index === this.selected) {
++      scale *= 1.9;
++    } else if (index === this.hovered) {
++      scale *= 1.5;
++    } else if (this.matches?.has(index)) {
++      scale *= 1.6;
++    } else if (
++      this.selected >= 0 &&
++      this.neighbors[this.selected].includes(index)
++    ) {
++      scale *= 1.2;
++    }
++
++    return scale;
++  }
++
++  // Recalcula tudo o que depende do estado e pede um desenho
++  private refresh() {
++    this.writeMatrices();
++    this.writeAppearance();
++    this.writeEdgePositions();
++    this.writeEdgeColors();
++    this.markDirty();
++  }
++
++  private writeMatrices() {
++    if (!this.cores) return;
++
++    const array = this.cores.instanceMatrix.array as Float32Array;
++
++    for (let index = 0; index < this.ids.length; index += 1) {
++      const scale = this.scaleOf(index);
++      const at = index * 16;
++
++      array[at] = scale;
++      array[at + 5] = scale;
++      array[at + 10] = scale;
++      array[at + 12] = this.positions[index * 3];
++      array[at + 13] = this.positions[index * 3 + 1];
++      array[at + 14] = this.positions[index * 3 + 2];
++    }
++
++    this.cores.instanceMatrix.needsUpdate = true;
++  }
++
++  private writeAppearance() {
++    if (!this.cores || !this.glow) return;
++
++    const focus = this.focusSet();
++    const colors = this.cores.instanceColor?.array as Float32Array;
++
++    // Com muitas notas os brilhos somam-se: ficam mais discretos
++    const density = clamp(1.2 - this.ids.length * 0.0004, 0.4, 1);
++
++    const glowColor = this.glow.geometry.getAttribute("aColor");
++    const glowSize = this.glow.geometry.getAttribute("aSize");
++    const glowAlpha = this.glow.geometry.getAttribute("aAlpha");
++
++    for (let index = 0; index < this.ids.length; index += 1) {
++      let factor = 1;
++      let alpha = 0.7;
++
++      if (this.isHidden(index)) {
++        factor = 0;
++        alpha = 0;
++      } else if (focus && !focus.has(index)) {
++        factor = DIM;
++        alpha = 0.1;
++      } else if (
++        index === this.selected ||
++        index === this.hovered ||
++        this.matches?.has(index)
++      ) {
++        alpha = 1;
++      }
++
++      for (let channel = 0; channel < 3; channel += 1) {
++        colors[index * 3 + channel] = this.linear[index * 3 + channel] * factor;
++
++        glowColor.setComponent(index, channel, this.srgb[index * 3 + channel]);
++      }
++
++      glowSize.setX(index, this.baseRadius[index] * GLOW_SIZE);
++      glowAlpha.setX(index, alpha * density);
++    }
++
++    if (this.cores.instanceColor) {
++      this.cores.instanceColor.needsUpdate = true;
++    }
++
++    glowColor.needsUpdate = true;
++    glowSize.needsUpdate = true;
++    glowAlpha.needsUpdate = true;
++  }
++
++  private writeEdgePositions() {
++    if (!this.lines) return;
++
++    for (let edge = 0; edge < this.pairs.length; edge += 1) {
++      const [a, b] = this.pairs[edge];
++      const at = edge * 6;
++
++      this.edgePositions[at] = this.positions[a * 3];
++      this.edgePositions[at + 1] = this.positions[a * 3 + 1];
++      this.edgePositions[at + 2] = this.positions[a * 3 + 2];
++      this.edgePositions[at + 3] = this.positions[b * 3];
++      this.edgePositions[at + 4] = this.positions[b * 3 + 1];
++      this.edgePositions[at + 5] = this.positions[b * 3 + 2];
++    }
++
++    this.lines.geometry.getAttribute("position").needsUpdate = true;
++  }
++
++  private writeEdgeColors() {
++    if (!this.lines) return;
++
++    // Com muitas ligações cada uma tem de ser mais discreta
++    const base = clamp(0.3 - this.pairs.length * 0.00004, 0.05, 0.3);
++
++    for (let edge = 0; edge < this.pairs.length; edge += 1) {
++      const [a, b] = this.pairs[edge];
++
++      // As ligações das notas muito ligadas são mais discretas: no centro
++      // do mapa somam-se e queimariam tudo para branco
++      const crowd = (this.degrees[a] + this.degrees[b]) / 2;
++
++      let strength = base * clamp(2.2 / Math.sqrt(Math.max(1, crowd)), 0.35, 1);
++      let bright = false;
++
++      if (this.isHidden(a) || this.isHidden(b)) {
++        strength = 0;
++      } else if (this.selected >= 0) {
++        bright = a === this.selected || b === this.selected;
++        strength = bright ? 0.95 : 0.04;
++      } else if (this.matches) {
++        strength = this.matches.has(a) && this.matches.has(b) ? 0.6 : 0.05;
++      }
++
++      for (let channel = 0; channel < 3; channel += 1) {
++        const from = this.linear[a * 3 + channel];
++        const to = this.linear[b * 3 + channel];
++
++        // Cada ponta tem a cor da sua nota: a linha faz um degradê
++        this.edgeColors[edge * 6 + channel] = bright
++          ? (from + ACCENT[channel]) * 0.5 * strength
++          : from * strength;
++
++        this.edgeColors[edge * 6 + 3 + channel] = bright
++          ? (to + ACCENT[channel]) * 0.5 * strength
++          : to * strength;
++      }
++    }
++
++    this.lines.geometry.getAttribute("color").needsUpdate = true;
++  }
++
++  // =======================================================
++  // DISPOSIÇÃO: GALÁXIA <-> CÉREBRO
++  // =======================================================
++
++  setMode(mode: LayoutMode) {
++    if (mode === this.mode) return;
++
++    this.mode = mode;
++
++    if (this.ids.length === 0) return;
++
++    const target = this.layoutFor(mode);
++
++    this.radius = Math.max(target.radius, 30);
++    this.updateLimits();
++
++    this.overview();
++
++    if (this.reducedMotion) {
++      this.positions.set(target.positions);
++      this.refresh();
++
++      return;
++    }
++
++    this.transition = {
++      start: performance.now(),
++      from: new Float32Array(this.positions),
++      to: target.positions,
++    };
++
++    this.markDirty();
++  }
++
++  private stepTransition(now: number): boolean {
++    if (!this.transition) return false;
++
++    const { start, from, to } = this.transition;
++    const t = clamp((now - start) / TRANSITION_MS, 0, 1);
++    const eased = ease(t);
++
++    for (let index = 0; index < this.positions.length; index += 1) {
++      this.positions[index] = from[index] + (to[index] - from[index]) * eased;
++    }
++
++    this.writeMatrices();
++    this.writeEdgePositions();
++
++    const glowPosition = this.glow?.geometry.getAttribute("position");
++
++    if (glowPosition) {
++      glowPosition.needsUpdate = true;
++    }
++
++    if (t >= 1) {
++      this.transition = null;
++    }
++
++    return true;
++  }
++
++  // =======================================================
++  // CÂMARA
++  // =======================================================
++
++  private updateLimits() {
++    this.controls.minDistance = Math.max(6, this.radius * 0.08);
++    this.controls.maxDistance = Math.max(80, this.radius * 6);
++  }
++
++  // De onde se vê melhor cada disposição: a galáxia em perspetiva, o
++  // cérebro de cima (para se verem os dois hemisférios lado a lado)
++  private homeDirection(): Vector3 {
++    return this.mode === "brain"
++      ? new Vector3(0, 0.85, 0.53).normalize()
++      : new Vector3(0, 0.6, 0.8).normalize();
++  }
++
++  // Enquadra o mapa inteiro
++  fitCamera() {
++    const distance = this.radius * FIT;
++
++    this.controls.target.set(0, 0, 0);
++    this.camera.position.copy(this.homeDirection().multiplyScalar(distance));
++
++    this.updateLimits();
++    this.controls.update();
++    this.flight = null;
++    this.markDirty();
++  }
++
++  // Volta a mostrar o mapa inteiro, a partir do ângulo "de casa"
++  overview() {
++    const current = this.camera.position.distanceTo(this.controls.target);
++    const distance = this.radius * FIT;
++    const home = this.homeDirection();
++
++    if (this.reducedMotion) {
++      this.controls.target.set(0, 0, 0);
++      this.camera.position.copy(home.multiplyScalar(distance));
++      this.markDirty();
++
++      return;
++    }
++
++    this.flight = {
++      start: performance.now(),
++      fromDirection: this.camera.position
++        .clone()
++        .sub(this.controls.target)
++        .normalize(),
++      toDirection: home,
++      fromTarget: this.controls.target.clone(),
++      toTarget: new Vector3(0, 0, 0),
++      fromDistance: current,
++      toDistance: distance,
++    };
++
++    this.markDirty();
++  }
++
++  // Voa até uma nota
++  focus(id: string) {
++    const index = this.indexOf.get(id);
++
++    if (index === undefined || this.isHidden(index)) return;
++
++    const target = new Vector3(
++      this.positions[index * 3],
++      this.positions[index * 3 + 1],
++      this.positions[index * 3 + 2],
++    );
++
++    const current = this.camera.position.distanceTo(this.controls.target);
++    const distance = Math.max(
++      this.controls.minDistance * 2,
++      Math.min(current, this.radius * 0.9),
++    );
++
++    if (this.reducedMotion) {
++      this.offset.copy(this.camera.position).sub(this.controls.target);
++      this.offset.setLength(distance);
++      this.controls.target.copy(target);
++      this.camera.position.copy(target).add(this.offset);
++      this.markDirty();
++
++      return;
++    }
++
++    this.flight = {
++      start: performance.now(),
++      fromTarget: this.controls.target.clone(),
++      toTarget: target,
++      fromDistance: current,
++      toDistance: distance,
++    };
++
++    this.markDirty();
++  }
++
++  private stepFlight(now: number): boolean {
++    if (!this.flight) return false;
++
++    const { start, fromTarget, toTarget, fromDistance, toDistance } =
++      this.flight;
++
++    const t = clamp((now - start) / FLIGHT_MS, 0, 1);
++    const eased = ease(t);
++
++    // Por defeito mantém o ângulo de visão em que a pessoa está
++    const { fromDirection, toDirection } = this.flight;
++
++    if (fromDirection && toDirection) {
++      this.offset.lerpVectors(fromDirection, toDirection, eased);
++    } else {
++      this.offset.copy(this.camera.position).sub(this.controls.target);
++    }
++
++    this.offset.setLength(fromDistance + (toDistance - fromDistance) * eased);
++
++    this.controls.target.lerpVectors(fromTarget, toTarget, eased);
++    this.camera.position.copy(this.controls.target).add(this.offset);
++
++    if (t >= 1) {
++      this.flight = null;
++    }
++
++    return true;
++  }
++
++  // =======================================================
++  // GESTOS (a palma aberta roda o mapa; o zoom das duas mãos aproxima)
++  // =======================================================
++
++  setAim(aim: { x: number; y: number } | null) {
++    this.aim = aim;
++
++    if (aim) this.markDirty();
++  }
++
++  // Deixa livre o lado direito (onde abre o painel da nota): o mapa
++  // desloca-se para a esquerda em vez de ficar tapado
++  setRightInset(pixels: number) {
++    this.insetTarget = Math.max(0, pixels);
++
++    if (this.reducedMotion) {
++      this.inset = this.insetTarget;
++      this.applyInset();
++    }
++
++    this.markDirty();
++  }
++
++  private applyInset() {
++    const width = this.container.clientWidth;
++    const height = this.container.clientHeight;
++
++    if (this.inset > 0.5 && width > 0 && height > 0) {
++      this.camera.setViewOffset(width, height, this.inset / 2, 0, width, height);
++    } else {
++      this.camera.clearViewOffset();
++    }
++  }
++
++  private stepInset(dt: number): boolean {
++    if (Math.abs(this.insetTarget - this.inset) < 0.5) {
++      if (this.inset !== this.insetTarget) {
++        this.inset = this.insetTarget;
++        this.applyInset();
++      }
++
++      return false;
++    }
++
++    this.inset += (this.insetTarget - this.inset) * Math.min(1, dt * 9);
++    this.applyInset();
++
++    return true;
++  }
++
++  // 1 = normal. O GestureControl muda este valor com as duas mãos.
++  setUiZoom(zoom: number) {
++    if (!Number.isFinite(zoom) || zoom <= 0 || zoom === this.uiZoom) return;
++
++    const ratio = this.uiZoom / zoom;
++
++    this.uiZoom = zoom;
++
++    this.offset.copy(this.camera.position).sub(this.controls.target);
++    this.offset.setLength(
++      clamp(
++        this.offset.length() * ratio,
++        this.controls.minDistance,
++        this.controls.maxDistance,
++      ),
++    );
++    this.camera.position.copy(this.controls.target).add(this.offset);
++    this.markDirty();
++  }
++
++  private rotateByAim(dt: number) {
++    if (!this.aim) return;
++
++    const horizontal = (this.aim.x - 0.5) * 2;
++    const vertical = (this.aim.y - 0.5) * 2;
++
++    const yaw = Math.abs(horizontal) > AIM_DEAD_ZONE ? horizontal : 0;
++    const pitch = Math.abs(vertical) > AIM_DEAD_ZONE ? vertical : 0;
++
++    if (yaw === 0 && pitch === 0) return;
++
++    this.offset.copy(this.camera.position).sub(this.controls.target);
++    this.spherical.setFromVector3(this.offset);
++
++    this.spherical.theta -= yaw * AIM_YAW_SPEED * dt;
++    this.spherical.phi = clamp(
++      this.spherical.phi - pitch * AIM_PITCH_SPEED * dt,
++      0.1,
++      Math.PI - 0.1,
++    );
++
++    this.offset.setFromSpherical(this.spherical);
++    this.camera.position.copy(this.controls.target).add(this.offset);
++  }
++
++  // =======================================================
++  // RATO E TOQUE
++  // =======================================================
++
++  private onControlsStart = () => {
++    this.interacting = true;
++    this.flight = null;
++    this.controls.autoRotate = false;
++  };
++
++  private onControlsEnd = () => {
++    this.interacting = false;
++    this.resumeAt = performance.now() + AUTO_ROTATE_RESUME_MS;
++    this.markDirty();
++  };
++
++  private onPointerMove = (event: PointerEvent) => {
++    this.pointer.x = event.clientX;
++    this.pointer.y = event.clientY;
++    this.pointer.inside = true;
++
++    // Enquanto arrasta não há "hover"
++    if (event.buttons === 0) {
++      this.pickPending = true;
++      this.markDirty();
++    }
++  };
++
++  private onPointerDown = (event: PointerEvent) => {
++    this.press = { x: event.clientX, y: event.clientY, time: event.timeStamp };
++  };
++
++  private onPointerUp = (event: PointerEvent) => {
++    const press = this.press;
++
++    this.press = null;
++
++    if (!press) return;
++
++    const moved = Math.hypot(event.clientX - press.x, event.clientY - press.y);
++
++    // Um clique é um toque curto e sem arrastar
++    if (moved > 5 || event.timeStamp - press.time > 600) return;
++
++    const index = this.pickAt(event.clientX, event.clientY);
++
++    this.callbacks.onSelect(index >= 0 ? this.ids[index] : null);
++  };
++
++  private onPointerLeave = () => {
++    this.pointer.inside = false;
++    this.press = null;
++
++    if (this.hovered >= 0) {
++      this.hovered = -1;
++      this.callbacks.onHover(null);
++      this.refresh();
++    }
++  };
++
++  private onContextLost = (event: Event) => {
++    event.preventDefault();
++    this.callbacks.onContextLost?.();
++  };
++
++  // A estrela mais perto do ponteiro, medida em píxeis no ecrã
++  private pickAt(clientX: number, clientY: number): number {
++    if (this.ids.length === 0) return -1;
++
++    const rect = this.canvas.getBoundingClientRect();
++
++    if (rect.width === 0 || rect.height === 0) return -1;
++
++    const px = clientX - rect.left;
++    const py = clientY - rect.top;
++    const focalLength = rect.height / (2 * Math.tan((FOV * Math.PI) / 360));
++
++    this.camera.updateMatrixWorld();
++
++    let best = -1;
++    let bestScore = Infinity;
++
++    for (let index = 0; index < this.ids.length; index += 1) {
++      if (this.isHidden(index)) continue;
++
++      this.temp.set(
++        this.positions[index * 3],
++        this.positions[index * 3 + 1],
++        this.positions[index * 3 + 2],
++      );
++
++      const depth = this.camera.position.distanceTo(this.temp);
++
++      this.temp.project(this.camera);
++
++      if (this.temp.z < -1 || this.temp.z > 1) continue;
++
++      const dx = (this.temp.x * 0.5 + 0.5) * rect.width - px;
++      const dy = (-this.temp.y * 0.5 + 0.5) * rect.height - py;
++      const distance = Math.hypot(dx, dy);
++
++      const size = (this.baseRadius[index] * focalLength) / Math.max(depth, 1);
++      const reach = Math.max(9, size * 1.3 + 4);
++
++      if (distance > reach) continue;
++
++      // Entre duas estrelas, a mais perto do ponteiro (e da câmara)
++      const score = distance - size * 0.4 + depth * 0.001;
++
++      if (score < bestScore) {
++        bestScore = score;
++        best = index;
++      }
++    }
++
++    return best;
++  }
++
++  private updateHover() {
++    this.pickPending = false;
++    this.lastPick = performance.now();
++
++    const index = this.pointer.inside
++      ? this.pickAt(this.pointer.x, this.pointer.y)
++      : -1;
++
++    if (index === this.hovered) return;
++
++    this.hovered = index;
++
++    // Numa estrela, a inércia amortece depressa: assim fica quieta para o clique
++    this.controls.dampingFactor = index >= 0 ? 0.3 : 0.07;
++
++    this.canvas.style.cursor = index >= 0 ? "pointer" : "";
++    this.callbacks.onHover(index >= 0 ? this.ids[index] : null);
++    this.refresh();
++  }
++
++  // =======================================================
++  // CICLO DE DESENHO
++  // =======================================================
++
++  private markDirty = () => {
++    this.dirty = true;
++  };
++
++  setReducedMotion(reduced: boolean) {
++    this.reducedMotion = reduced;
++    this.controls.autoRotate = !reduced && !this.interacting;
++
++    if (reduced) {
++      this.glowMaterial.uniforms.uTime.value = 0;
++    }
++
++    this.markDirty();
++  }
++
++  // Liga ou desliga o desenho (a vista deixa de estar visível)
++  setActive(active: boolean) {
++    if (this.disposed || active === this.active) return;
++
++    this.active = active;
++
++    if (active) {
++      this.lastFrame = performance.now();
++      this.dirty = true;
++      this.renderer.setAnimationLoop(this.frame);
++    } else {
++      this.renderer.setAnimationLoop(null);
++    }
++  }
++
++  private frame = () => {
++    const now = performance.now();
++    const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
++
++    this.lastFrame = now;
++
++    let busy = false;
++
++    busy = this.stepTransition(now) || busy;
++    busy = this.stepFlight(now) || busy;
++    busy = this.stepInset(dt) || busy;
++
++    if (this.aim) {
++      this.rotateByAim(dt);
++      busy = true;
++    }
++
++    // A rotação lenta pára com uma nota aberta e retoma depois de um tempo
++    const resting =
++      !this.reducedMotion &&
++      !this.interacting &&
++      this.selected < 0 &&
++      this.hovered < 0 &&
++      this.flight === null &&
++      now >= this.resumeAt;
++
++    this.controls.autoRotate = resting;
++
++    const moved = this.controls.update(dt);
++
++    if (!this.reducedMotion) {
++      this.glowMaterial.uniforms.uTime.value =
++        (now - this.startedAt) / 1000;
++
++      busy = true;
++    }
++
++    // Com a câmara ainda a mexer (rotação ou inércia) e o rato parado, as
++    // estrelas passam por baixo dele: volta a procurar de vez em quando
++    if (
++      this.pointer.inside &&
++      (this.controls.autoRotate || moved || this.flight !== null) &&
++      now - this.lastPick > 140
++    ) {
++      this.pickPending = true;
++    }
++
++    if (this.pickPending && this.flight === null) {
++      this.updateHover();
++    }
++
++    if (!busy && !moved && !this.dirty) return;
++
++    this.dirty = false;
++
++    if (this.selected >= 0) {
++      this.placeRing(now);
++    } else {
++      this.ring.visible = false;
++    }
++
++    this.renderer.render(this.scene, this.camera);
++  };
++
++  // O anel à volta da nota aberta, virado sempre para a câmara
++  private placeRing(now: number) {
++    const index = this.selected;
++    const pulse = this.reducedMotion ? 1 : 1 + 0.06 * Math.sin(now / 280);
++    const size = this.baseRadius[index] * 1.9 * 1.9 * pulse;
++
++    this.ring.visible = !this.isHidden(index);
++    this.ring.position.set(
++      this.positions[index * 3],
++      this.positions[index * 3 + 1],
++      this.positions[index * 3 + 2],
++    );
++    this.ring.quaternion.copy(this.camera.quaternion);
++    this.ring.scale.setScalar(size);
++  }
++
++  resize() {
++    if (this.disposed) return;
++
++    const width = Math.max(1, this.container.clientWidth);
++    const height = Math.max(1, this.container.clientHeight);
++
++    this.renderer.setSize(width, height, false);
++
++    this.camera.aspect = width / height;
++    this.camera.updateProjectionMatrix();
++
++    this.applyInset();
++
++    // Tamanho em píxeis de um ponto com 1 unidade de diâmetro a 1 de distância
++    this.glowMaterial.uniforms.uScale.value =
++      this.renderer.domElement.height / (2 * Math.tan((FOV * Math.PI) / 360));
++
++    this.markDirty();
++  }
++
++  // =======================================================
++  // LIMPEZA
++  // =======================================================
++
++  dispose() {
++    if (this.disposed) return;
++
++    this.setActive(false);
++    this.disposed = true;
++
++    this.resizeObserver.disconnect();
++
++    this.canvas.removeEventListener("pointermove", this.onPointerMove);
++    this.canvas.removeEventListener("pointerdown", this.onPointerDown);
++    this.canvas.removeEventListener("pointerup", this.onPointerUp);
++    this.canvas.removeEventListener("pointerleave", this.onPointerLeave);
++    this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
++    this.canvas.removeEventListener("webglcontextrestored", this.markDirty);
++
++    this.controls.removeEventListener("start", this.onControlsStart);
++    this.controls.removeEventListener("end", this.onControlsEnd);
++    this.controls.removeEventListener("change", this.markDirty);
++    this.controls.dispose();
++
++    this.clearData();
++
++    this.sphere.dispose();
++    this.coreMaterial.dispose();
++    this.glowMaterial.dispose();
++    this.lineMaterial.dispose();
++
++    this.ring.geometry.dispose();
++    (this.ring.material as MeshBasicMaterial).dispose();
++
++    this.dust.geometry.dispose();
++    (this.dust.material as PointsMaterial).dispose();
++
++    this.renderer.dispose();
++    this.renderer.forceContextLoss();
++
++    this.canvas.remove();
++  }
++}
+diff --git a/frontend/src/knowledge/text.ts b/frontend/src/knowledge/text.ts
+new file mode 100644
+index 0000000..0df809e
+--- /dev/null
++++ b/frontend/src/knowledge/text.ts
+@@ -0,0 +1,93 @@
++// Texto da vista do conhecimento: pesquisa de notas e limpeza do Markdown
++// para o painel. Funções puras.
++
++import type { KnowledgeNode } from "../types";
++
++// Sem acentos e em minúsculas ("Memória" encontra-se com "memoria")
++export function normalize(text: string): string {
++  return text
++    .normalize("NFD")
++    .replace(/[\u0300-\u036f]/g, "")
++    .toLowerCase();
++}
++
++// As notas cujo título ou etiquetas têm todas as palavras escritas.
++// As que começam pelo que foi escrito vêm primeiro.
++export function searchNodes(
++  nodes: KnowledgeNode[],
++  query: string,
++): KnowledgeNode[] {
++  const words = normalize(query).split(/\s+/).filter(Boolean);
++
++  if (words.length === 0) return [];
++
++  const joined = words.join(" ");
++  const found: { node: KnowledgeNode; rank: number }[] = [];
++
++  for (const node of nodes) {
++    const title = normalize(node.title);
++    const haystack = `${title} ${node.tags.map(normalize).join(" ")}`;
++
++    if (!words.every((word) => haystack.includes(word))) continue;
++
++    let rank = 3;
++
++    if (title === joined) rank = 0;
++    else if (title.startsWith(words[0])) rank = 1;
++    else if (title.includes(words[0])) rank = 2;
++
++    found.push({ node, rank });
++  }
++
++  found.sort(
++    (a, b) => a.rank - b.rank || a.node.title.localeCompare(b.node.title),
++  );
++
++  return found.map((entry) => entry.node);
++}
++
++const WIKILINK = /\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|([^\]\n]*))?\]\]/g;
++
++// O texto da nota como se lê no painel: sem as ligações [[ ]] em bruto,
++// sem o título repetido e sem a lista "Relacionado" (o painel já mostra
++// as ligações à parte).
++export function readableNote(content: string, title: string): string {
++  // O código fica como está
++  const parts = content.split(/(```[\s\S]*?```)/g);
++
++  let text = parts
++    .map((part, index) =>
++      index % 2 === 1
++        ? part
++        : part.replace(WIKILINK, (_match, name: string, alias?: string) =>
++            (alias ?? name).trim(),
++          ),
++    )
++    .join("");
++
++  const lines = text.split("\n");
++
++  const first = lines.findIndex((line) => line.trim() !== "");
++
++  if (first >= 0 && lines[first].trim().toLowerCase() === `# ${title}`.toLowerCase()) {
++    lines.splice(first, 1);
++  }
++
++  // "## Relacionado" no fim, só com itens de lista
++  let heading = -1;
++
++  lines.forEach((line, index) => {
++    if (/^##\s+Relacionado\s*$/i.test(line)) heading = index;
++  });
++
++  if (
++    heading >= 0 &&
++    lines.slice(heading + 1).every((line) => line.trim() === "" || /^\s*[-*]\s/.test(line))
++  ) {
++    lines.length = heading;
++  }
++
++  text = lines.join("\n").trim();
++
++  return text;
++}
+diff --git a/frontend/src/pages/Home.tsx b/frontend/src/pages/Home.tsx
+index c5f02da..f592e17 100644
+--- a/frontend/src/pages/Home.tsx
++++ b/frontend/src/pages/Home.tsx
+@@ -1,4 +1,4 @@
+-import { useEffect, useRef, useState } from "react";
++import { lazy, Suspense, useEffect, useRef, useState } from "react";
+ 
+ import Background from "../components/Background";
+ import Header from "../components/Header";
+@@ -21,8 +21,12 @@ import type { SwipeDirection } from "../gestures/twoHands";
+ import type { Draft, Issue, OrbState, View } from "../types";
+ import type { VoiceActivity } from "../voice/activity";
+ 
++// O mapa 3D do conhecimento só se descarrega quando se abre a vista
++// (o Three.js é grande e a maioria das vezes não é preciso)
++const KnowledgeGraph = lazy(() => import("../components/KnowledgeGraph"));
++
+ // Ordem das vistas para os deslizes com a mão
+-const VIEW_ORDER: View[] = ["chat", "history", "memory"];
++const VIEW_ORDER: View[] = ["chat", "history", "memory", "knowledge"];
+ 
+ function Home() {
+   const { messages, isLoading, phase, send, reset, load, restore } = useChat();
+@@ -207,7 +211,21 @@ function Home() {
+           <div className="main">
+             <Header status={status} llm={llm} isThinking={isLoading} />
+ 
+-            {view === "memory" ? (
++            {view === "knowledge" ? (
++              <Suspense
++                fallback={
++                  <section className="memory-view">
++                    <div className="memory-skeleton" aria-hidden="true">
++                      <span />
++                      <span />
++                      <span />
++                    </div>
++                  </section>
++                }
++              >
++                <KnowledgeGraph />
++              </Suspense>
++            ) : view === "memory" ? (
+               <MemoryPanel />
+             ) : view === "history" ? (
+               <HistoryPanel
+diff --git a/frontend/src/services/knowledge.ts b/frontend/src/services/knowledge.ts
+new file mode 100644
+index 0000000..cbc7c30
+--- /dev/null
++++ b/frontend/src/services/knowledge.ts
+@@ -0,0 +1,48 @@
++import { API_URL } from "./api";
++import type { KnowledgeGraph, KnowledgeNote } from "../types";
++
++// O backend explica os erros em "detail"
++async function failure(response: Response): Promise<Error> {
++  try {
++    const data = (await response.json()) as { detail?: unknown };
++
++    if (typeof data.detail === "string") {
++      return new Error(data.detail);
++    }
++  } catch {
++    // Sem corpo JSON: fica a mensagem genérica
++  }
++
++  return new Error(`Erro do servidor (${response.status})`);
++}
++
++// O cofre inteiro: notas e ligações
++export async function fetchKnowledgeGraph(
++  signal?: AbortSignal,
++): Promise<KnowledgeGraph> {
++  const response = await fetch(`${API_URL}/api/knowledge/graph`, { signal });
++
++  if (!response.ok) {
++    throw await failure(response);
++  }
++
++  return (await response.json()) as KnowledgeGraph;
++}
++
++// Uma nota, com o texto e as ligações nos dois sentidos
++export async function fetchKnowledgeNote(
++  title: string,
++  signal?: AbortSignal,
++): Promise<KnowledgeNote> {
++  const query = new URLSearchParams({ title });
++
++  const response = await fetch(`${API_URL}/api/knowledge/note?${query}`, {
++    signal,
++  });
++
++  if (!response.ok) {
++    throw await failure(response);
++  }
++
++  return (await response.json()) as KnowledgeNote;
++}
+diff --git a/frontend/src/types.ts b/frontend/src/types.ts
+index d0c48a0..c785d43 100644
+--- a/frontend/src/types.ts
++++ b/frontend/src/types.ts
+@@ -39,7 +39,7 @@ export type Issue = "none" | "backend" | "ollama" | "model";
+ export type OrbState = "idle" | "thinking" | "responding" | "offline";
+ 
+ // Vista principal da aplicação
+-export type View = "chat" | "memory" | "history";
++export type View = "chat" | "memory" | "history" | "knowledge";
+ 
+ // Uma memória guardada (SQLite)
+ export type MemoryItem = {
+@@ -77,6 +77,48 @@ export type SystemMetrics = {
+   } | null;
+ };
+ 
++// Estado do cofre Obsidian (GET /api/knowledge/graph)
++export type KnowledgeStatus = "ok" | "empty" | "not_configured" | "missing";
++
++// Uma nota do cofre: uma estrela no grafo
++export type KnowledgeNode = {
++  id: string;
++  title: string;
++  // conhecimento, projetos, tecnologia ou conceitos
++  category: string;
++  tags: string[];
++  // Títulos das notas para onde esta nota liga
++  links: string[];
++  updated: string;
++};
++
++// Uma ligação [[ ]] entre duas notas
++export type KnowledgeEdge = {
++  source: string;
++  target: string;
++};
++
++export type KnowledgeGraph = {
++  status: KnowledgeStatus;
++  message: string | null;
++  nodes: KnowledgeNode[];
++  edges: KnowledgeEdge[];
++  stats: { notes: number; links: number; skipped: number };
++};
++
++// Uma nota inteira (GET /api/knowledge/note)
++export type KnowledgeNote = {
++  title: string;
++  category: string;
++  tags: string[];
++  // Markdown, sem o cabeçalho
++  content: string;
++  links: string[];
++  backlinks: string[];
++  updated: string;
++  truncated: boolean;
++};
++
+ // Texto a pré-preencher no campo de escrita (atalhos da barra lateral)
+ export type Draft = {
+   text: string;

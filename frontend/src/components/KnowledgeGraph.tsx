@@ -3,8 +3,8 @@ import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 
 import "./KnowledgeGraph.css";
 import KnowledgeNotePanel from "./KnowledgeNotePanel";
-import { AIM_EVENT } from "../gestures/events";
-import type { AimDetail } from "../gestures/events";
+import { DRAG_EVENT, HOVER_EVENT, TAP_EVENT } from "../gestures/events";
+import type { DragDetail, PointDetail } from "../gestures/events";
 import { useKnowledgeGraph } from "../hooks/useKnowledgeGraph";
 import {
   CATEGORY_ORDER,
@@ -139,10 +139,22 @@ function KnowledgeGraph() {
 
     motion.addEventListener("change", onMotion);
 
-    // Gestos (se ligados): a palma aberta roda o mapa e as duas mãos
-    // aproximam-no (o GestureControl escreve --ui-zoom no <html>)
-    const onAim = (event: Event) => {
-      scene.setAim((event as CustomEvent<AimDetail>).detail);
+    // Gestos (se ligados): a pinça arrasta o mapa, a pinça dupla abre a nota
+    // e as duas mãos aproximam (o GestureControl escreve --ui-zoom no <html>)
+    const onDrag = (event: Event) => {
+      const { dx, dy } = (event as CustomEvent<DragDetail>).detail;
+
+      scene.drag(dx, dy);
+    };
+
+    const onHandHover = (event: Event) => {
+      scene.hoverAt((event as CustomEvent<PointDetail | null>).detail);
+    };
+
+    const onTap = (event: Event) => {
+      const { x, y } = (event as CustomEvent<PointDetail>).detail;
+
+      scene.selectAt(x, y);
     };
 
     const readZoom = () => {
@@ -153,7 +165,9 @@ function KnowledgeGraph() {
       scene.setUiZoom(Number.isFinite(value) && value > 0 ? value : 1);
     };
 
-    window.addEventListener(AIM_EVENT, onAim);
+    window.addEventListener(DRAG_EVENT, onDrag);
+    window.addEventListener(HOVER_EVENT, onHandHover);
+    window.addEventListener(TAP_EVENT, onTap);
 
     const zoomObserver = new MutationObserver(readZoom);
 
@@ -167,7 +181,9 @@ function KnowledgeGraph() {
       zoomObserver.disconnect();
       document.removeEventListener("visibilitychange", update);
       motion.removeEventListener("change", onMotion);
-      window.removeEventListener(AIM_EVENT, onAim);
+      window.removeEventListener(DRAG_EVENT, onDrag);
+      window.removeEventListener(HOVER_EVENT, onHandHover);
+      window.removeEventListener(TAP_EVENT, onTap);
 
       scene.dispose();
       sceneRef.current = null;

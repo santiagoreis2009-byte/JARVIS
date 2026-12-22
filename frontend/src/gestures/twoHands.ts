@@ -597,7 +597,13 @@ export type FrameOutput = {
   left: HandPose | null;
   right: HandPose | null;
   // Cursor, de 0 a 1 (fração do ecrã). null = escondido.
-  cursor: { x: number; y: number; pinching: boolean } | null;
+  // hand: posição atual da mão, que continua a mexer durante a pinça
+  cursor: {
+    x: number;
+    y: number;
+    pinching: boolean;
+    hand: { x: number; y: number };
+  } | null;
   // Clique (pinça dupla da mão do cursor)
   click: boolean;
   // Scroll da mão do cursor (positivo = mão a descer)
@@ -832,6 +838,16 @@ export function createTwoHandRecognizer(
           x: cursorPos.x,
           y: cursorPos.y,
           pinching: cursorFrame.pinching,
+          hand: {
+            x: clamp01(
+              (cursorFrame.knuckle.x - cfg.areaLeft) /
+                (cfg.areaRight - cfg.areaLeft),
+            ),
+            y: clamp01(
+              (cursorFrame.knuckle.y - cfg.areaTop) /
+                (cfg.areaBottom - cfg.areaTop),
+            ),
+          },
         };
       }
     } else {

@@ -68,9 +68,9 @@ const TRANSITION_MS = 1500;
 const FLIGHT_MS = 900;
 
 // Gestos: velocidade com que a palma aberta roda o mapa (rad/s)
-const AIM_DEAD_ZONE = 0.14;
-const AIM_YAW_SPEED = 1.3;
-const AIM_PITCH_SPEED = 0.8;
+// Quanto o mapa roda quando a mão arrasta um ecrã inteiro (radianos)
+const DRAG_YAW = Math.PI * 1.5;
+const DRAG_PITCH = Math.PI;
 
 const ACCENT = hexToRgb("#bff6ff");
 
@@ -249,7 +249,6 @@ export class GalaxyScene {
   private press: { x: number; y: number; time: number } | null = null;
   private interacting = false;
   private resumeAt = 0;
-  private aim: { x: number; y: number } | null = null;
   private uiZoom = 1;
   private inset = 0;
   private insetTarget = 0;
@@ -322,6 +321,7 @@ export class GalaxyScene {
     this.ring.visible = false;
     this.scene.add(this.ring);
 
+    this.canvas.dataset.gestureMap = "";
     this.canvas.addEventListener("pointermove", this.onPointerMove);
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
     this.canvas.addEventListener("pointerup", this.onPointerUp);
@@ -997,13 +997,52 @@ export class GalaxyScene {
   }
 
   // =======================================================
-  // GESTOS (a palma aberta roda o mapa; o zoom das duas mãos aproxima)
+  // GESTOS (a pinça arrasta o mapa; o zoom das duas mãos aproxima)
   // =======================================================
 
-  setAim(aim: { x: number; y: number } | null) {
-    this.aim = aim;
+  // Arrastar com a pinça: dx e dy em fração do ecrã
+  drag(dx: number, dy: number) {
+    this.flight = null;
+    this.resumeAt = performance.now() + AUTO_ROTATE_RESUME_MS;
 
-    if (aim) this.markDirty();
+    this.offset.copy(this.camera.position).sub(this.controls.target);
+    this.spherical.setFromVector3(this.offset);
+
+    this.spherical.theta -= dx * DRAG_YAW;
+    this.spherical.phi = clamp(
+      this.spherical.phi - dy * DRAG_PITCH,
+      0.1,
+      Math.PI - 0.1,
+    );
+
+    this.offset.setFromSpherical(this.spherical);
+    this.camera.position.copy(this.controls.target).add(this.offset);
+    this.markDirty();
+  }
+
+  // O cursor dos gestos realça a estrela por baixo dele, como o rato
+  hoverAt(point: { x: number; y: number } | null) {
+    if (!point && !this.pointer.inside) return;
+
+    this.pointer.inside = point !== null;
+
+    if (point) {
+      this.pointer.x = point.x;
+      this.pointer.y = point.y;
+    }
+
+    this.pickPending = true;
+    this.markDirty();
+  }
+
+  // Clique por gestos: abre a estrela nesse ponto do ecrã
+  selectAt(clientX: number, clientY: number) {
+    // Ignora se o mapa não está à vista ou há outra coisa por cima
+    if (document.elementFromPoint(clientX, clientY) !== this.canvas) return;
+
+    const index = this.pickAt(clientX, clientY);
+
+    this.callbacks.onSelect(index >= 0 ? this.ids[index] : null);
   }
 
   // Deixa livre o lado direito (onde abre o painel da nota): o mapa
@@ -1064,31 +1103,6 @@ export class GalaxyScene {
     );
     this.camera.position.copy(this.controls.target).add(this.offset);
     this.markDirty();
-  }
-
-  private rotateByAim(dt: number) {
-    if (!this.aim) return;
-
-    const horizontal = (this.aim.x - 0.5) * 2;
-    const vertical = (this.aim.y - 0.5) * 2;
-
-    const yaw = Math.abs(horizontal) > AIM_DEAD_ZONE ? horizontal : 0;
-    const pitch = Math.abs(vertical) > AIM_DEAD_ZONE ? vertical : 0;
-
-    if (yaw === 0 && pitch === 0) return;
-
-    this.offset.copy(this.camera.position).sub(this.controls.target);
-    this.spherical.setFromVector3(this.offset);
-
-    this.spherical.theta -= yaw * AIM_YAW_SPEED * dt;
-    this.spherical.phi = clamp(
-      this.spherical.phi - pitch * AIM_PITCH_SPEED * dt,
-      0.1,
-      Math.PI - 0.1,
-    );
-
-    this.offset.setFromSpherical(this.spherical);
-    this.camera.position.copy(this.controls.target).add(this.offset);
   }
 
   // =======================================================
@@ -1274,11 +1288,6 @@ export class GalaxyScene {
     busy = this.stepTransition(now) || busy;
     busy = this.stepFlight(now) || busy;
     busy = this.stepInset(dt) || busy;
-
-    if (this.aim) {
-      this.rotateByAim(dt);
-      busy = true;
-    }
 
     // A rotação lenta pára com uma nota aberta e retoma depois de um tempo
     const resting =
