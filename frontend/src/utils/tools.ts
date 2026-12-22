@@ -103,6 +103,13 @@ export function describeTool(
         detail: text(args.location),
       };
 
+    case "web_search":
+      return {
+        runningLabel: "A pesquisar na Internet",
+        doneLabel: "Pesquisa na Internet",
+        detail: text(args.query),
+      };
+
     case "memory":
       return describeMemory(args);
 

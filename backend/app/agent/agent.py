@@ -18,6 +18,9 @@ from app.memory.instructions import (
 # Ferramentas de perceção: demoram, por isso correm fora do ciclo principal
 PERCEPTION_TOOLS = {"screen_analyze"}
 
+# Ferramentas lentas (modelo de visão, rede): correm noutra thread
+SLOW_TOOLS = PERCEPTION_TOOLS | {"web_search"}
+
 # =========================================================
 # CONFIGURAÇÃO
 # =========================================================
@@ -131,7 +134,7 @@ _NOT_DELETE = re.compile(r"\bnao (te )?esquec\w*")
 _LEAKED_CALL = re.compile(
     r"\baction\s*[=:]\s*['\"]?(save|get|search|list|delete)\b"
     r"|<tool_call>"
-    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather)\""
+    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search)\""
 )
 
 # Pergunta sobre o próprio utilizador
@@ -599,7 +602,7 @@ class Agent:
                     "arguments": self._plain(arguments),
                 }
 
-                if name in PERCEPTION_TOOLS:
+                if name in SLOW_TOOLS:
 
                     result, ok = await asyncio.to_thread(
                         self._execute_tool,
