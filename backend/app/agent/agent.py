@@ -21,6 +21,7 @@ PERCEPTION_TOOLS = {"screen_analyze"}
 # Ferramentas lentas (modelo de visão, rede): correm noutra thread
 SLOW_TOOLS = PERCEPTION_TOOLS | {
     "web_search", "read_page", "github", "library_docs", "run_code",
+    "document",
 }
 
 # =========================================================
@@ -136,7 +137,7 @@ _NOT_DELETE = re.compile(r"\bnao (te )?esquec\w*")
 _LEAKED_CALL = re.compile(
     r"\baction\s*[=:]\s*['\"]?(save|get|search|list|delete)\b"
     r"|<tool_call>"
-    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search|read_page|github|library_docs|run_code)\""
+    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search|read_page|github|library_docs|run_code|reminder|document|open_app)\""
 )
 
 # Pergunta sobre o próprio utilizador

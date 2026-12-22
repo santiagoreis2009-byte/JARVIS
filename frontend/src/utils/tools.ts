@@ -151,6 +151,27 @@ export function describeTool(
         detail: text(args.project) ?? text(args.language),
       };
 
+    case "reminder":
+      return {
+        runningLabel: "A tratar do lembrete",
+        doneLabel: "Lembretes",
+        detail: text(args.text),
+      };
+
+    case "document":
+      return {
+        runningLabel: "A ler os documentos",
+        doneLabel: "Documentos",
+        detail: text(args.name) ?? text(args.query),
+      };
+
+    case "open_app":
+      return {
+        runningLabel: "A abrir",
+        doneLabel: "Aberto",
+        detail: text(args.name),
+      };
+
     case "memory":
       return describeMemory(args);
 

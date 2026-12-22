@@ -11,6 +11,9 @@ from app.tools.implementations.read_page_tool import ReadPageTool
 from app.tools.implementations.github_tool import GitHubTool
 from app.tools.implementations.docs_tool import DocsTool
 from app.tools.implementations.sandbox_tool import SandboxTool
+from app.tools.implementations.reminder_tool import ReminderTool
+from app.tools.implementations.document_tool import DocumentTool
+from app.tools.implementations.open_app_tool import OpenAppTool
 
 # A visão é opcional: se falhar ao carregar, o JARVIS arranca na mesma,
 # só sem esta ferramenta.
@@ -40,6 +43,9 @@ class ToolRegistry:
             GitHubTool(),
             DocsTool(),
             SandboxTool(),
+            ReminderTool(),
+            DocumentTool(),
+            OpenAppTool(),
         ]
 
         if ScreenAnalyzeTool is not None:

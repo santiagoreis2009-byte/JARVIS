@@ -1,0 +1,36 @@
+.reminder-alerts {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: min(340px, calc(100vw - 32px));
+}
+
+.reminder-alert {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.reminder-alert small {
+  display: block;
+  color: var(--text-muted);
+}
+
+.reminder-alert button {
+  margin-left: auto;
+  padding: 4px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--accent-dim);
+  color: var(--text);
+  cursor: pointer;
+}

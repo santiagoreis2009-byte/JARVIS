@@ -22,9 +22,10 @@ MODEL = "qwen3:4b-instruct"
 # das ferramentas + instruções permanentes + conversa + resposta.
 # Se for pequeno demais, o Ollama corta o início (system prompt
 # incluído) e o modelo "esquece" as regras e a pergunta.
-# O prompt de arranque ocupa cerca de 3500 tokens: 6144 dá folga.
-# Com a RTX 5070 pode subir (8192 ou mais).
-NUM_CTX = 8192
+# Com 15 ferramentas, o prompt de arranque já ocupa grande parte de
+# 8192 tokens. Se o JARVIS ficar demasiado lento na GTX 1650, baixa
+# para 10240.
+NUM_CTX = 12288
 
 # Máximo de tokens por resposta. Impede que um modelo descontrolado
 # fique minutos a gerar texto.
