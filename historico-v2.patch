@@ -1,0 +1,1090 @@
+diff --git a/backend/app/api/chat.py b/backend/app/api/chat.py
+index 0dfa63c..6de25ad 100644
+--- a/backend/app/api/chat.py
++++ b/backend/app/api/chat.py
+@@ -4,7 +4,7 @@ import json
+ from fastapi import APIRouter, HTTPException
+ from fastapi.responses import StreamingResponse
+ 
+-from app.models.chat import ChatRequest
++from app.models.chat import ChatRequest, ConversationUpdate
+ from app.brain.brain import Brain
+ from app.memory.conversation_store import build_ui_messages
+ from app.memory.reminder_store import ReminderStore
+@@ -124,14 +124,45 @@ async def reset():
+ # =========================================================
+ 
+ @router.get("/conversations")
+-async def list_conversations():
++async def list_conversations(q: str = ""):
+ 
+     return {
+         "active": brain.conversation_id,
+-        "items": brain.store.summaries(),
++        "items": brain.store.summaries(q),
+     }
+ 
+ 
++@router.patch("/conversations/{conversation_id}")
++async def update_conversation(
++    conversation_id: str,
++    changes: ConversationUpdate,
++):
++
++    """Muda o nome e/ou fixa uma conversa."""
++
++    if changes.title is not None and not changes.title.strip():
++
++        raise HTTPException(
++            status_code=422,
++            detail="O nome não pode ficar vazio."
++        )
++
++    updated = brain.store.update(
++        conversation_id,
++        title=changes.title,
++        pinned=changes.pinned,
++    )
++
++    if updated is None:
++
++        raise HTTPException(
++            status_code=404,
++            detail="Conversa não encontrada."
++        )
++
++    return updated
++
++
+ @router.post("/conversations/{conversation_id}/open")
+ async def open_conversation(conversation_id: str):
+ 
+diff --git a/backend/app/memory/conversation_store.py b/backend/app/memory/conversation_store.py
+index 6f7ec20..5738f1f 100644
+--- a/backend/app/memory/conversation_store.py
++++ b/backend/app/memory/conversation_store.py
+@@ -1,6 +1,7 @@
+ import json
+ import sqlite3
+ import time
++import unicodedata
+ import uuid
+ from collections.abc import Iterator
+ from contextlib import contextmanager
+@@ -12,6 +13,10 @@ DB_PATH = Path(__file__).resolve().parent / "jarvis_conversations.db"
+ 
+ TITLE_MAX = 60
+ 
++# Caracteres à volta do texto encontrado numa pesquisa
++SNIPPET_BEFORE = 30
++SNIPPET_AFTER = 60
++
+ # Resultados de ferramentas que indicam que a ferramenta falhou
+ # (mensagens criadas pelo Agent)
+ FAILED_MARKERS = (
+@@ -24,7 +29,8 @@ CREATE TABLE IF NOT EXISTS conversations (
+     id TEXT PRIMARY KEY,
+     title TEXT NOT NULL,
+     created_at REAL NOT NULL,
+-    updated_at REAL NOT NULL
++    updated_at REAL NOT NULL,
++    pinned INTEGER NOT NULL DEFAULT 0
+ );
+ 
+ CREATE TABLE IF NOT EXISTS messages (
+@@ -56,6 +62,49 @@ def make_title(message: str) -> str:
+     return title
+ 
+ 
++def _fold(text: str) -> tuple[str, list[int]]:
++
++    """
++    Texto sem acentos nem maiúsculas, para pesquisar. Devolve também,
++    para cada carácter, a posição de onde veio no texto original.
++    """
++
++    chars = []
++    positions = []
++
++    for index, char in enumerate(text):
++
++        for part in unicodedata.normalize("NFKD", char.casefold()):
++
++            if not unicodedata.combining(part):
++                chars.append(part)
++                positions.append(index)
++
++    return "".join(chars), positions
++
++
++def _snippet(content: str, needle: str) -> str | None:
++
++    """Excerto à volta da primeira ocorrência, ou None se não houver."""
++
++    text = " ".join(content.split())
++
++    folded, positions = _fold(text)
++
++    found = folded.find(needle)
++
++    if found < 0:
++        return None
++
++    start = max(positions[found] - SNIPPET_BEFORE, 0)
++    end = positions[found + len(needle) - 1] + 1 + SNIPPET_AFTER
++
++    prefix = "…" if start > 0 else ""
++    suffix = "…" if end < len(text) else ""
++
++    return prefix + text[start:end].strip() + suffix
++
++
+ class ConversationStore:
+ 
+     """
+@@ -72,6 +121,19 @@ class ConversationStore:
+         with self._session() as conn:
+             conn.executescript(SCHEMA)
+ 
++            # Bases criadas antes de existirem conversas fixadas
++            columns = {
++                row["name"]
++                for row in conn.execute("PRAGMA table_info(conversations)")
++            }
++
++            if "pinned" not in columns:
++
++                conn.execute(
++                    "ALTER TABLE conversations "
++                    "ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"
++                )
++
+     @contextmanager
+     def _session(self) -> Iterator[sqlite3.Connection]:
+ 
+@@ -168,30 +230,130 @@ class ConversationStore:
+     # LER
+     # =====================================================
+ 
+-    def summaries(self) -> list[dict]:
++    def summaries(self, query: str = "") -> list[dict]:
+ 
+-        """Lista de conversas, da mais recente para a mais antiga."""
++        """
++        Lista de conversas: primeiro as fixadas, depois da mais recente
++        para a mais antiga.
++
++        Com uma pesquisa, devolve só as que a têm no título ou no que
++        foi dito (perguntas e respostas), com um excerto no segundo caso.
++        """
++
++        needle = _fold(" ".join(query.split()))[0]
+ 
+         with self._session() as conn:
+ 
+             rows = conn.execute(
+-                "SELECT c.id, c.title, c.updated_at, "
++                "SELECT c.id, c.title, c.updated_at, c.pinned, "
+                 "  (SELECT COUNT(*) FROM messages m "
+                 "   WHERE m.conversation_id = c.id "
+                 "   AND m.role = 'user') AS turns "
+                 "FROM conversations c "
+-                "ORDER BY c.updated_at DESC"
++                "ORDER BY c.pinned DESC, c.updated_at DESC"
+             ).fetchall()
+ 
+-        return [
+-            {
+-                "id": row["id"],
+-                "title": row["title"],
+-                "updated_at": int(row["updated_at"] * 1000),
+-                "turns": row["turns"],
+-            }
+-            for row in rows
+-        ]
++            snippets = self._search(conn, needle) if needle else {}
++
++        items = []
++
++        for row in rows:
++
++            if (
++                needle
++                and row["id"] not in snippets
++                and needle not in _fold(row["title"])[0]
++            ):
++                continue
++
++            items.append(
++                {
++                    "id": row["id"],
++                    "title": row["title"],
++                    "updated_at": int(row["updated_at"] * 1000),
++                    "turns": row["turns"],
++                    "pinned": bool(row["pinned"]),
++                    "snippet": snippets.get(row["id"]),
++                }
++            )
++
++        return items
++
++    def _search(self, conn: sqlite3.Connection, needle: str) -> dict:
++
++        """{id da conversa: excerto da primeira mensagem que corresponde}"""
++
++        found = {}
++
++        # Os resultados das ferramentas ficam de fora: não se veem no ecrã
++        rows = conn.execute(
++            "SELECT conversation_id, payload FROM messages "
++            "WHERE role IN ('user', 'assistant') ORDER BY id"
++        )
++
++        for row in rows:
++
++            if row["conversation_id"] in found:
++                continue
++
++            try:
++                payload = json.loads(row["payload"])
++            except json.JSONDecodeError:
++                continue
++
++            # O texto que acompanha chamadas a ferramentas não aparece
++            if not isinstance(payload, dict) or payload.get("tool_calls"):
++                continue
++
++            snippet = _snippet(str(payload.get("content") or ""), needle)
++
++            if snippet:
++                found[row["conversation_id"]] = snippet
++
++        return found
++
++    # =====================================================
++    # ALTERAR
++    # =====================================================
++
++    def update(
++        self,
++        conversation_id: str,
++        title: str | None = None,
++        pinned: bool | None = None,
++    ) -> dict | None:
++
++        """
++        Muda o nome e/ou fixa uma conversa. Não mexe em updated_at,
++        para não mudar a data nem a ordem. Devolve o estado final,
++        ou None se a conversa não existir.
++        """
++
++        with self._session() as conn:
++
++            if title is not None:
++
++                conn.execute(
++                    "UPDATE conversations SET title = ? WHERE id = ?",
++                    (make_title(title), conversation_id),
++                )
++
++            if pinned is not None:
++
++                conn.execute(
++                    "UPDATE conversations SET pinned = ? WHERE id = ?",
++                    (int(pinned), conversation_id),
++                )
++
++            row = conn.execute(
++                "SELECT title, pinned FROM conversations WHERE id = ?",
++                (conversation_id,),
++            ).fetchone()
++
++        if row is None:
++            return None
++
++        return {"title": row["title"], "pinned": bool(row["pinned"])}
+ 
+     def load(self, conversation_id: str):
+ 
+diff --git a/backend/app/models/chat.py b/backend/app/models/chat.py
+index dd64711..8efce21 100644
+--- a/backend/app/models/chat.py
++++ b/backend/app/models/chat.py
+@@ -4,4 +4,9 @@ from pydantic import BaseModel
+ class ChatRequest(BaseModel):
+     message: str
+     # Pedir outra resposta à última pergunta
+-    regenerate: bool = False
+\ No newline at end of file
++    regenerate: bool = False
++
++
++class ConversationUpdate(BaseModel):
++    title: str | None = None
++    pinned: bool | None = None
+diff --git a/backend/test_conversation_store.py b/backend/test_conversation_store.py
+index 428f5ed..6ad7ef3 100644
+--- a/backend/test_conversation_store.py
++++ b/backend/test_conversation_store.py
+@@ -105,4 +105,55 @@ with tempfile.TemporaryDirectory() as folder:
+ 
+     check("as mensagens foram apagadas com a conversa", orphans == 0)
+ 
++# Pesquisa, nome e conversas fixadas
++with tempfile.TemporaryDirectory() as folder:
++
++    path = Path(folder) / "old.db"
++
++    # Base no formato antigo, sem a coluna "pinned"
++    conn = sqlite3.connect(path)
++    conn.execute(
++        "CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, "
++        "created_at REAL NOT NULL, updated_at REAL NOT NULL)"
++    )
++    conn.execute("INSERT INTO conversations VALUES ('velha', 'Antiga', 1, 1)")
++    conn.commit()
++    conn.close()
++
++    store = ConversationStore(path)
++
++    check("migração mantém a conversa", store.summaries()[0]["pinned"] is False)
++    check("abrir outra vez não falha", ConversationStore(path).summaries() != [])
++
++    cid = store.create("Receita de jantar")
++
++    store.append(cid, [
++        {"role": "user", "content": "Receita de jantar"},
++        {"role": "tool", "content": "segredo da ferramenta"},
++        {"role": "assistant", "content": "Faz um arroz de Feijão."},
++    ])
++
++    def ids(query):
++        return [item["id"] for item in store.summaries(query)]
++
++    check("pesquisa no título", ids("JANTAR") == [cid])
++    check("pesquisa no conteúdo sem acentos", ids("feijao") == [cid])
++    check("excerto com acentos", "Feijão" in store.summaries("feijao")[0]["snippet"])
++    check("ignora resultados de ferramentas", ids("segredo") == [])
++    check("% é texto normal", ids("%") == [])
++
++    before = store.summaries()[0]["updated_at"]
++
++    store.update(cid, title="  Ideias   para\nlogo ")
++
++    after = store.summaries()[0]
++
++    check("nome mudado", after["title"] == "Ideias para logo")
++    check("mudar o nome não muda a data", after["updated_at"] == before)
++
++    store.update("velha", pinned=True)
++
++    check("fixada vem primeiro", store.summaries()[0]["id"] == "velha")
++    check("inexistente devolve None", store.update("nada", pinned=True) is None)
++
+ print("\nTodos os testes passaram.")
+\ No newline at end of file
+diff --git a/frontend/src/components/HistoryPanel.css b/frontend/src/components/HistoryPanel.css
+index a14af92..942521b 100644
+--- a/frontend/src/components/HistoryPanel.css
++++ b/frontend/src/components/HistoryPanel.css
+@@ -86,4 +86,78 @@
+   letter-spacing: 0.1em;
+   text-transform: uppercase;
+   color: var(--accent);
+-}
+\ No newline at end of file
++}
++
++/* Pesquisa e mudança de nome */
++
++.history-input {
++  box-sizing: border-box;
++  min-width: 0;
++  padding: 9px 12px;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++  background: rgba(8, 16, 28, 0.7);
++  color: var(--text);
++  font: inherit;
++  font-size: 14px;
++}
++
++.history-input:focus-visible {
++  border-color: var(--border-strong);
++  outline: 1px solid var(--accent);
++}
++
++.history-search {
++  width: 100%;
++  margin-bottom: 14px;
++  color-scheme: dark;
++}
++
++.history-rename {
++  flex: 1;
++  margin: 8px 0 8px 8px;
++}
++
++.history-snippet {
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++  font-size: 12px;
++  color: var(--text-muted);
++}
++
++/* Grupos por data */
++
++.history-group-title {
++  margin: 0 0 8px;
++  font-family: var(--mono);
++  font-size: 10px;
++  font-weight: 400;
++  letter-spacing: 0.24em;
++  text-transform: uppercase;
++  color: var(--text-muted);
++}
++
++/* Fixar e mudar o nome */
++
++.history-action {
++  width: 30px;
++  height: 30px;
++  flex-shrink: 0;
++  display: grid;
++  place-items: center;
++  border: 1px solid transparent;
++  border-radius: 6px;
++  background: transparent;
++  color: var(--text-muted);
++  cursor: pointer;
++}
++
++.history-action:hover:not(:disabled),
++.history-action.pinned {
++  color: var(--accent);
++}
++
++.history-action:hover:not(:disabled) {
++  border-color: var(--border-strong);
++}
+diff --git a/frontend/src/components/HistoryPanel.tsx b/frontend/src/components/HistoryPanel.tsx
+index 827f739..1f5eb16 100644
+--- a/frontend/src/components/HistoryPanel.tsx
++++ b/frontend/src/components/HistoryPanel.tsx
+@@ -1,10 +1,10 @@
+-import { useState } from "react";
++import { useEffect, useState } from "react";
+ 
+ import "./MemoryPanel.css";
+ import "./HistoryPanel.css";
+ import { useConversations } from "../hooks/useConversations";
+ import { describeFailure } from "../utils/errors";
+-import { formatWhen } from "../utils/format";
++import { daysAgo, formatWhen } from "../utils/format";
+ import type { ConversationSummary } from "../types";
+ 
+ type HistoryPanelProps = {
+@@ -36,13 +36,99 @@ function TrashIcon() {
+   );
+ }
+ 
++function PencilIcon() {
++  return (
++    <svg
++      width="16"
++      height="16"
++      viewBox="0 0 24 24"
++      fill="none"
++      stroke="currentColor"
++      strokeWidth="1.8"
++      strokeLinecap="round"
++      strokeLinejoin="round"
++      aria-hidden="true"
++    >
++      <path d="M4 20h4L19 9l-4-4L4 16z" />
++      <path d="M13 7l4 4" />
++    </svg>
++  );
++}
++
++function PinIcon({ filled }: { filled: boolean }) {
++  return (
++    <svg
++      width="16"
++      height="16"
++      viewBox="0 0 24 24"
++      fill={filled ? "currentColor" : "none"}
++      stroke="currentColor"
++      strokeWidth="1.8"
++      strokeLinecap="round"
++      strokeLinejoin="round"
++      aria-hidden="true"
++    >
++      <path d="M8 4h8l-1 6 3 4H6l3-4z" />
++      <path d="M12 14v6" />
++    </svg>
++  );
++}
++
++// Fixadas, Hoje, Ontem e Mais antigas (só os grupos com conversas).
++// A lista já vem ordenada da mais recente para a mais antiga.
++function groupConversations(items: ConversationSummary[]) {
++  const groups = [
++    { label: "Fixadas", items: [] as ConversationSummary[] },
++    { label: "Hoje", items: [] as ConversationSummary[] },
++    { label: "Ontem", items: [] as ConversationSummary[] },
++    { label: "Mais antigas", items: [] as ConversationSummary[] },
++  ];
++
++  const sorted = [...items].sort((a, b) => b.updatedAt - a.updatedAt);
++
++  for (const item of sorted) {
++    const days = daysAgo(item.updatedAt);
++    const index = item.pinned ? 0 : days <= 0 ? 1 : days === 1 ? 2 : 3;
++
++    groups[index].items.push(item);
++  }
++
++  return groups.filter((group) => group.items.length > 0);
++}
++
+ function HistoryPanel({
+   disabled,
+   onOpen,
+   onDeletedActive,
+ }: HistoryPanelProps) {
+-  const { items, active, error, actionError, busyId, refresh, remove } =
+-    useConversations();
++  // O que está escrito na caixa e o que já foi pesquisado
++  const [search, setSearch] = useState("");
++  const [query, setQuery] = useState("");
++
++  // Espera que se pare de escrever antes de pesquisar
++  useEffect(() => {
++    const timer = setTimeout(() => setQuery(search.trim()), 250);
++
++    return () => clearTimeout(timer);
++  }, [search]);
++
++  const {
++    items,
++    loadedQuery,
++    active,
++    error,
++    actionError,
++    busyId,
++    refresh,
++    remove,
++    update,
++  } = useConversations(query);
++
++  // Conversa a que se está a mudar o nome
++  const [renaming, setRenaming] = useState<{
++    id: string;
++    title: string;
++  } | null>(null);
+ 
+   // Conversa à espera de confirmação para ser apagada
+   const [confirming, setConfirming] = useState<string | null>(null);
+@@ -55,7 +141,10 @@ function HistoryPanel({
+ 
+   let subtitle = "A carregar…";
+ 
+-  if (items) {
++  if (items && loadedQuery) {
++    subtitle =
++      items.length === 1 ? "1 resultado" : `${items.length} resultados`;
++  } else if (items) {
+     subtitle =
+       items.length === 1
+         ? "1 conversa guardada"
+@@ -86,8 +175,149 @@ function HistoryPanel({
+     }
+   }
+ 
++  async function saveName(item: ConversationSummary) {
++    const title = renaming?.title.trim();
++
++    if (!title || title === item.title) {
++      setRenaming(null);
++      return;
++    }
++
++    // Se falhar, o campo fica aberto com o que se escreveu
++    if (await update(item, { title })) {
++      setRenaming(null);
++    }
++  }
++
+   const alert = openError ?? actionError;
+ 
++  function renderItem(item: ConversationSummary) {
++    const asking = confirming === item.id;
++    const busy = busyId === item.id;
++    const className = `history-item${item.id === active ? " active" : ""}`;
++
++    if (renaming?.id === item.id) {
++      return (
++        <li key={item.id} className={className}>
++          <input
++            className="history-input history-rename"
++            aria-label="Novo nome da conversa"
++            value={renaming.title}
++            maxLength={60}
++            autoFocus
++            onFocus={(event) => event.target.select()}
++            onChange={(event) =>
++              setRenaming({ id: item.id, title: event.target.value })
++            }
++            onKeyDown={(event) => {
++              if (event.key === "Enter") saveName(item);
++              if (event.key === "Escape") setRenaming(null);
++            }}
++          />
++
++          <button
++            className="memory-btn"
++            disabled={busy || !renaming.title.trim()}
++            onClick={() => saveName(item)}
++          >
++            Guardar
++          </button>
++
++          <button
++            className="memory-btn"
++            disabled={busy}
++            onClick={() => setRenaming(null)}
++          >
++            Cancelar
++          </button>
++        </li>
++      );
++    }
++
++    return (
++      <li key={item.id} className={className}>
++        <button
++          className="history-open"
++          disabled={disabled || openingId !== null || asking}
++          onClick={() => open(item)}
++        >
++          <span className="history-title">{item.title}</span>
++
++          {item.snippet && (
++            <span className="history-snippet">{item.snippet}</span>
++          )}
++
++          <span className="history-meta">
++            <span>
++              {item.turns === 1 ? "1 pergunta" : `${item.turns} perguntas`}
++            </span>
++
++            <span>{formatWhen(item.updatedAt)}</span>
++
++            {item.id === active && (
++              <span className="history-badge">Em curso</span>
++            )}
++          </span>
++        </button>
++
++        {asking ? (
++          <span className="memory-confirm">
++            <span>Apagar?</span>
++
++            <button
++              className="memory-btn danger"
++              disabled={busy}
++              onClick={() => confirmRemove(item)}
++            >
++              Sim
++            </button>
++
++            <button
++              className="memory-btn"
++              disabled={busy}
++              onClick={() => setConfirming(null)}
++            >
++              Não
++            </button>
++          </span>
++        ) : (
++          <>
++            <button
++              className={`history-action${item.pinned ? " pinned" : ""}`}
++              disabled={busy}
++              aria-pressed={item.pinned}
++              aria-label={`Fixar a conversa ${item.title}`}
++              title={item.pinned ? "Desafixar" : "Fixar no topo"}
++              onClick={() => update(item, { pinned: !item.pinned })}
++            >
++              <PinIcon filled={item.pinned} />
++            </button>
++
++            <button
++              className="history-action"
++              disabled={busy}
++              aria-label={`Mudar o nome da conversa ${item.title}`}
++              title="Mudar o nome"
++              onClick={() => setRenaming({ id: item.id, title: item.title })}
++            >
++              <PencilIcon />
++            </button>
++
++            <button
++              className="memory-delete"
++              disabled={disabled || openingId !== null}
++              aria-label={`Apagar a conversa ${item.title}`}
++              title="Apagar"
++              onClick={() => setConfirming(item.id)}
++            >
++              <TrashIcon />
++            </button>
++          </>
++        )}
++      </li>
++    );
++  }
++
+   return (
+     <section className="memory-view">
+       <div className="memory-inner">
+@@ -106,6 +336,15 @@ function HistoryPanel({
+           </button>
+         </div>
+ 
++        <input
++          type="search"
++          className="history-input history-search"
++          placeholder="Pesquisar por nome ou conteúdo…"
++          aria-label="Pesquisar conversas"
++          value={search}
++          onChange={(event) => setSearch(event.target.value)}
++        />
++
+         {alert && (
+           <p className="memory-alert" role="alert">
+             {alert}
+@@ -132,7 +371,7 @@ function HistoryPanel({
+             </div>
+           )}
+ 
+-          {items && items.length === 0 && (
++          {items && items.length === 0 && !loadedQuery && (
+             <div className="memory-state">
+               <p>Ainda não há conversas guardadas.</p>
+ 
+@@ -142,76 +381,26 @@ function HistoryPanel({
+             </div>
+           )}
+ 
+-          {items && items.length > 0 && (
+-            <ul className="history-list">
+-              {items.map((item) => {
+-                const asking = confirming === item.id;
+-                const busy = busyId === item.id;
+-
+-                return (
+-                  <li
+-                    key={item.id}
+-                    className={`history-item${
+-                      item.id === active ? " active" : ""
+-                    }`}
+-                  >
+-                    <button
+-                      className="history-open"
+-                      disabled={disabled || openingId !== null || asking}
+-                      onClick={() => open(item)}
+-                    >
+-                      <span className="history-title">{item.title}</span>
+-
+-                      <span className="history-meta">
+-                        <span>
+-                          {item.turns === 1
+-                            ? "1 pergunta"
+-                            : `${item.turns} perguntas`}
+-                        </span>
+-
+-                        <span>{formatWhen(item.updatedAt)}</span>
+-
+-                        {item.id === active && (
+-                          <span className="history-badge">Em curso</span>
+-                        )}
+-                      </span>
+-                    </button>
+-
+-                    {asking ? (
+-                      <span className="memory-confirm">
+-                        <span>Apagar?</span>
+-
+-                        <button
+-                          className="memory-btn danger"
+-                          disabled={busy}
+-                          onClick={() => confirmRemove(item)}
+-                        >
+-                          Sim
+-                        </button>
+-
+-                        <button
+-                          className="memory-btn"
+-                          disabled={busy}
+-                          onClick={() => setConfirming(null)}
+-                        >
+-                          Não
+-                        </button>
+-                      </span>
+-                    ) : (
+-                      <button
+-                        className="memory-delete"
+-                        disabled={disabled || openingId !== null}
+-                        aria-label={`Apagar a conversa ${item.title}`}
+-                        onClick={() => setConfirming(item.id)}
+-                      >
+-                        <TrashIcon />
+-                      </button>
+-                    )}
+-                  </li>
+-                );
+-              })}
+-            </ul>
++          {items && items.length === 0 && loadedQuery && (
++            <div className="memory-state">
++              <p>Nada encontrado para “{loadedQuery}”.</p>
++
++              <p className="memory-state-detail">
++                Experimenta outra palavra ou só parte dela.
++              </p>
++            </div>
+           )}
++
++          {items &&
++            groupConversations(items).map((group) => (
++              <div className="history-group" key={group.label}>
++                <h3 className="history-group-title">{group.label}</h3>
++
++                <ul className="history-list">
++                  {group.items.map(renderItem)}
++                </ul>
++              </div>
++            ))}
+         </div>
+ 
+         <p className="memory-note">
+diff --git a/frontend/src/hooks/useConversations.ts b/frontend/src/hooks/useConversations.ts
+index 869e8f1..76c9b90 100644
+--- a/frontend/src/hooks/useConversations.ts
++++ b/frontend/src/hooks/useConversations.ts
+@@ -1,10 +1,14 @@
+ import { useCallback, useEffect, useState } from "react";
+ 
+-import { deleteConversation, fetchConversations } from "../services/api";
++import {
++  deleteConversation,
++  fetchConversations,
++  updateConversation,
++} from "../services/api";
+ import { describeFailure } from "../utils/errors";
+ import type { ConversationSummary } from "../types";
+ 
+-export function useConversations() {
++export function useConversations(query = "") {
+   // null = ainda a carregar
+   const [items, setItems] = useState<ConversationSummary[] | null>(null);
+   const [active, setActive] = useState<string | null>(null);
+@@ -12,16 +16,19 @@ export function useConversations() {
+   const [actionError, setActionError] = useState<string | null>(null);
+   const [busyId, setBusyId] = useState<string | null>(null);
+   const [attempt, setAttempt] = useState(0);
++  // Pesquisa a que a lista atual corresponde
++  const [loadedQuery, setLoadedQuery] = useState("");
+ 
+   // Carrega a lista (e volta a carregar quando "attempt" muda)
+   useEffect(() => {
+     let alive = true;
+ 
+-    fetchConversations()
++    fetchConversations(query)
+       .then((data) => {
+         if (alive) {
+           setItems(data.items);
+           setActive(data.active);
++          setLoadedQuery(query);
+           setError(null);
+         }
+       })
+@@ -34,7 +41,7 @@ export function useConversations() {
+     return () => {
+       alive = false;
+     };
+-  }, [attempt]);
++  }, [attempt, query]);
+ 
+   const refresh = useCallback(() => {
+     setItems(null);
+@@ -74,5 +81,47 @@ export function useConversations() {
+     [],
+   );
+ 
+-  return { items, active, error, actionError, busyId, refresh, remove };
++  // Muda o nome ou fixa. Devolve false se falhou.
++  const update = useCallback(
++    async (
++      item: ConversationSummary,
++      changes: { title?: string; pinned?: boolean },
++    ): Promise<boolean> => {
++      setBusyId(item.id);
++      setActionError(null);
++
++      try {
++        const saved = await updateConversation(item.id, changes);
++
++        setItems((prev) =>
++          prev
++            ? prev.map((entry) =>
++                entry.id === item.id ? { ...entry, ...saved } : entry,
++              )
++            : prev,
++        );
++
++        return true;
++      } catch (reason) {
++        setActionError(describeFailure(reason));
++
++        return false;
++      } finally {
++        setBusyId(null);
++      }
++    },
++    [],
++  );
++
++  return {
++    items,
++    loadedQuery,
++    active,
++    error,
++    actionError,
++    busyId,
++    refresh,
++    remove,
++    update,
++  };
+ }
+\ No newline at end of file
+diff --git a/frontend/src/services/api.ts b/frontend/src/services/api.ts
+index fda0bcc..6a5df23 100644
+--- a/frontend/src/services/api.ts
++++ b/frontend/src/services/api.ts
+@@ -135,6 +135,8 @@ type StoredSummary = {
+   title: string;
+   updated_at: number;
+   turns: number;
++  pinned: boolean;
++  snippet: string | null;
+ };
+ 
+ // Transforma uma mensagem guardada no formato do ecrã
+@@ -161,11 +163,12 @@ function toMessage(stored: StoredMessage): Message {
+   };
+ }
+ 
+-export async function fetchConversations(): Promise<{
++export async function fetchConversations(query = ""): Promise<{
+   active: string | null;
+   items: ConversationSummary[];
+ }> {
+-  const response = await fetch(`${API_URL}/api/conversations`);
++  const params = query ? `?${new URLSearchParams({ q: query })}` : "";
++  const response = await fetch(`${API_URL}/api/conversations${params}`);
+ 
+   if (!response.ok) {
+     throw new Error(`Erro do servidor (${response.status})`);
+@@ -183,6 +186,8 @@ export async function fetchConversations(): Promise<{
+       title: item.title,
+       updatedAt: item.updated_at,
+       turns: item.turns,
++      pinned: item.pinned,
++      snippet: item.snippet,
+     })),
+   };
+ }
+@@ -208,6 +213,31 @@ export async function loadConversation(id: string): Promise<Message[]> {
+   return data.messages.map(toMessage);
+ }
+ 
++// Muda o nome e/ou fixa uma conversa. Devolve como ficou.
++export async function updateConversation(
++  id: string,
++  changes: { title?: string; pinned?: boolean },
++): Promise<{ title: string; pinned: boolean }> {
++  const response = await fetch(
++    `${API_URL}/api/conversations/${encodeURIComponent(id)}`,
++    {
++      method: "PATCH",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify(changes),
++    },
++  );
++
++  if (response.status === 404) {
++    throw new Error("Essa conversa já não existe. Atualiza a lista.");
++  }
++
++  if (!response.ok) {
++    throw new Error(`Erro do servidor (${response.status})`);
++  }
++
++  return (await response.json()) as { title: string; pinned: boolean };
++}
++
+ // Apaga uma conversa. Devolve true se era a conversa em curso.
+ export async function deleteConversation(id: string): Promise<boolean> {
+   const response = await fetch(
+diff --git a/frontend/src/types.ts b/frontend/src/types.ts
+index c875e4f..e525395 100644
+--- a/frontend/src/types.ts
++++ b/frontend/src/types.ts
+@@ -66,6 +66,9 @@ export type ConversationSummary = {
+   updatedAt: number;
+   // Quantas perguntas foram feitas
+   turns: number;
++  pinned: boolean;
++  // Excerto encontrado por uma pesquisa (null se não houver)
++  snippet: string | null;
+ };
+ 
+ // Estado do computador (GET /api/system)
+diff --git a/frontend/src/utils/format.ts b/frontend/src/utils/format.ts
+index b5352dd..6d4f3ec 100644
+--- a/frontend/src/utils/format.ts
++++ b/frontend/src/utils/format.ts
+@@ -1,3 +1,14 @@
++// Dias de calendário entre "time" e "now" (0 = hoje, 1 = ontem)
++export function daysAgo(time: number, now: number = Date.now()): number {
++  const today = new Date(now);
++  today.setHours(0, 0, 0, 0);
++
++  const that = new Date(time);
++  that.setHours(0, 0, 0, 0);
++
++  return Math.round((today.getTime() - that.getTime()) / 86_400_000);
++}
++
+ // "Hoje, 14:32" / "Ontem, 14:32" / "8 dez, 14:32"
+ export function formatWhen(time: number, now: number = Date.now()): string {
+   const date = new Date(time);
+@@ -7,13 +18,7 @@ export function formatWhen(time: number, now: number = Date.now()): string {
+     minute: "2-digit",
+   });
+ 
+-  const today = new Date(now);
+-  today.setHours(0, 0, 0, 0);
+-
+-  const that = new Date(time);
+-  that.setHours(0, 0, 0, 0);
+-
+-  const days = Math.round((today.getTime() - that.getTime()) / 86_400_000);
++  const days = daysAgo(time, now);
+ 
+   if (days === 0) return `Hoje, ${clock}`;
+   if (days === 1) return `Ontem, ${clock}`;

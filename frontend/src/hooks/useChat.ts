@@ -31,6 +31,11 @@ export function useChat() {
 
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Permite interromper a resposta em curso
+  const controller = useRef<AbortController | null>(null);
+
+  const stop = useCallback(() => controller.current?.abort(), []);
+
   useEffect(() => {
     return () => {
       if (holdTimer.current) {
@@ -53,7 +58,7 @@ export function useChat() {
   }, []);
 
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, regenerate = false) => {
       const clean = text.trim();
 
       if (!clean || isLoading) return;
@@ -63,11 +68,24 @@ export function useChat() {
       }
 
       const replyId = newId();
+      const started = Date.now();
+      const abort = new AbortController();
+      controller.current = abort;
 
       // A mensagem do JARVIS aparece logo, vazia, e vai sendo preenchida
+      // Ao repetir, a resposta antiga sai e a pergunta fica
       setMessages((prev) => [
-        ...prev,
-        { id: newId(), sender: "user", text: clean, time: Date.now() },
+        ...(regenerate ? prev.slice(0, -1) : prev),
+        ...(regenerate
+          ? []
+          : [
+              {
+                id: newId(),
+                sender: "user" as const,
+                text: clean,
+                time: Date.now(),
+              },
+            ]),
         {
           id: replyId,
           sender: "jarvis",
@@ -178,6 +196,7 @@ export function useChat() {
               ...message,
               text: event.response,
               pending: false,
+              durationMs: Date.now() - started,
             }));
 
             holdResponding();
@@ -190,13 +209,27 @@ export function useChat() {
       };
 
       try {
-        await streamMessage(clean, handle);
+        await streamMessage(clean, handle, abort.signal, regenerate);
 
         if (!state.finished) {
           fail("A ligação com o backend foi interrompida.");
         }
       } catch (error) {
-        fail(describeFailure(error));
+        if (abort.signal.aborted) {
+          patch((message) => ({
+            ...message,
+            text: message.text
+              ? `${message.text}\n\n(Resposta interrompida)`
+              : "(Resposta interrompida)",
+            pending: false,
+            stopped: true,
+            steps: settle(message.steps),
+            durationMs: Date.now() - started,
+          }));
+          setPhase("idle");
+        } else {
+          fail(describeFailure(error));
+        }
       } finally {
         setIsLoading(false);
       }
@@ -249,5 +282,26 @@ export function useChat() {
     }
   }, [isLoading]);
 
-  return { messages, isLoading, phase, send, reset, load, restore };
+  // Outra resposta à última pergunta. Só sem ações, para não as repetir.
+  const regenerate = useCallback(() => {
+    const reply = messages[messages.length - 1];
+    const question = messages[messages.length - 2];
+
+    if (reply?.sender !== "jarvis" || question?.sender !== "user") return;
+    if (reply.pending || reply.steps?.length) return;
+
+    void send(question.text, true);
+  }, [messages, send]);
+
+  return {
+    messages,
+    isLoading,
+    phase,
+    send,
+    stop,
+    regenerate,
+    reset,
+    load,
+    restore,
+  };
 }

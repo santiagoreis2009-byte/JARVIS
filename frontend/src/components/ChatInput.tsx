@@ -1,16 +1,40 @@
 import { useEffect, useRef, useState } from "react";
 
+import { uploadFile } from "../services/files";
 import type { Draft } from "../types";
 
 type ChatInputProps = {
   onSend: (text: string) => void;
   disabled: boolean;
+  onStop: () => void;
   draft: Draft | null;
 };
 
-function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
+function ChatInput({ onSend, onStop, disabled, draft }: ChatInputProps) {
   const [value, setValue] = useState(draft?.text ?? "");
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [files, setFiles] = useState<string[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+
+  async function attach(list: FileList | null) {
+    if (!list?.length || uploading) return;
+
+    setUploading(true);
+    setError("");
+
+    for (const file of Array.from(list)) {
+      try {
+        const name = await uploadFile(file);
+        setFiles((current) => [...current, name]);
+      } catch (problem) {
+        setError(`${file.name}: ${(problem as Error).message}`);
+      }
+    }
+
+    setUploading(false);
+  }
 
   // Foca o campo (e coloca o cursor no fim) quando fica disponível
   useEffect(() => {
@@ -22,37 +46,124 @@ function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
     }
   }, [disabled]);
 
-  function submit() {
-    if (!value.trim() || disabled) return;
+  // Ctrl + L salta para o campo de escrita
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.ctrlKey && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        inputRef.current?.focus();
+      }
+    }
 
-    onSend(value);
+    window.addEventListener("keydown", onKey);
+
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // O campo cresce com o texto (o CSS limita a altura)
+  useEffect(() => {
+    const input = inputRef.current;
+
+    if (input) {
+      input.style.height = "auto";
+      input.style.height = `${input.scrollHeight}px`;
+    }
+  }, [value]);
+
+  function submit() {
+    if ((!value.trim() && !files.length) || disabled || uploading) return;
+
+    const attached = files.map((name) => `[Ficheiro anexado: ${name}]`);
+    const text = value.trim() || "Lê e resume o ficheiro anexado.";
+
+    onSend([text, ...attached].join("\n"));
     setValue("");
+    setFiles([]);
+    setError("");
   }
 
   return (
-    <div className="composer">
+    <div
+      className="composer"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        attach(e.dataTransfer.files);
+      }}
+    >
       <p className="composer-label">Entrada de comando</p>
+
+      {files.map((name) => (
+        <button
+          key={name}
+          className="composer-file"
+          onClick={() => setFiles(files.filter((n) => n !== name))}
+          title="Retirar da mensagem"
+        >
+          {name} ✕
+        </button>
+      ))}
 
       <div className="composer-box">
         <input
-          ref={inputRef}
-          className="composer-input"
-          type="text"
-          placeholder="Escreve um comando ou pergunta..."
-          value={value}
-          disabled={disabled}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              submit();
-            }
+          ref={fileRef}
+          type="file"
+          hidden
+          multiple
+          accept=".pdf,.docx,.txt,.md,.csv,.json,.log,.png,.jpg,.jpeg,.webp"
+          onChange={(e) => {
+            attach(e.target.files);
+            e.target.value = "";
           }}
         />
 
         <button
           className="send-button"
+          onClick={() => fileRef.current?.click()}
+          disabled={disabled || uploading}
+          aria-label="Anexar ficheiro"
+          title="Anexar ficheiro"
+        >
+          {uploading ? "…" : "📎"}
+        </button>
+
+        <textarea
+          ref={inputRef}
+          className="composer-input"
+          rows={1}
+          placeholder="Escreve um comando ou pergunta..."
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            // Shift + Enter muda de linha
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+        />
+
+        {disabled ? (
+          <button
+            type="button"
+            className="send-button"
+            onClick={onStop}
+            aria-label="Parar resposta"
+            title="Parar resposta"
+          >
+            ■
+          </button>
+        ) : (
+        <button
+          className="send-button"
           onClick={submit}
-          disabled={disabled || !value.trim()}
+          disabled={
+            disabled || uploading || (!value.trim() && !files.length)
+          }
           aria-label="Enviar mensagem"
         >
           <svg
@@ -69,9 +180,15 @@ function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
             <path d="M13 6l6 6-6 6" />
           </svg>
         </button>
+        )}
       </div>
 
-      <p className="composer-hint">Enter para enviar</p>
+      <p className="composer-hint">
+        {error ||
+          (uploading
+            ? "A carregar o ficheiro..."
+            : "Enter envia · Shift+Enter nova linha · Ctrl+L foca")}
+      </p>
     </div>
   );
 }

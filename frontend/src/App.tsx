@@ -1,7 +1,13 @@
+import ReminderAlerts from "./components/ReminderAlerts";
 import Home from "./pages/Home";
 
 function App() {
-  return <Home />;
+  return (
+    <>
+      <Home />
+      <ReminderAlerts />
+    </>
+  );
 }
 
 export default App;

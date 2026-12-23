@@ -15,8 +15,17 @@ from app.memory.instructions import (
     resolve_instruction_key,
 )
 
+# Linha que o chat junta à mensagem quando há um anexo
+_ATTACHMENT = re.compile(r"\[Ficheiro anexado: (.+)\]")
+
 # Ferramentas de perceção: demoram, por isso correm fora do ciclo principal
 PERCEPTION_TOOLS = {"screen_analyze"}
+
+# Ferramentas lentas (modelo de visão, rede): correm noutra thread
+SLOW_TOOLS = PERCEPTION_TOOLS | {
+    "web_search", "read_page", "github", "library_docs", "run_code",
+    "document",
+}
 
 # =========================================================
 # CONFIGURAÇÃO
@@ -131,7 +140,7 @@ _NOT_DELETE = re.compile(r"\bnao (te )?esquec\w*")
 _LEAKED_CALL = re.compile(
     r"\baction\s*[=:]\s*['\"]?(save|get|search|list|delete)\b"
     r"|<tool_call>"
-    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather)\""
+    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search|read_page|github|library_docs|run_code|reminder|document|open_app)\""
 )
 
 # Pergunta sobre o próprio utilizador
@@ -222,6 +231,21 @@ class Agent:
 
         # Cópia local do histórico recente: as mensagens intermédias
         # (tool calls e resultados) são acrescentadas aqui.
+        # Uma escrita à espera de confirmação? Só a mensagem seguinte
+        # do utilizador a pode autorizar; o modelo não entra nisto.
+        writer = self._pending_tool()
+
+        if writer is not None:
+
+            pending = writer.take_pending()
+
+            if pending and _plain_text(message).strip(" .!") == "confirmo":
+
+                async for event in self._run_confirmed(writer, pending):
+                    yield event
+
+                return
+
         messages = self._recent_history()
 
         _debug(
@@ -255,6 +279,22 @@ class Agent:
                 1 if instructions else 0,
                 {"role": "system", "content": knowledge}
             )
+        # Anexos: o texto vai já para o modelo, sem depender de ele
+        # se lembrar de chamar a ferramenta document
+        attachment = self._attachment_block(message, messages)
+
+        if attachment:
+
+            last = len(messages)
+
+            if messages and messages[-1].get("role") == "user":
+                last -= 1
+
+            messages.insert(
+                last,
+                {"role": "system", "content": attachment}
+            )
+
         # Tudo o que for acrescentado depois deste ponto é "rasto"
         base = len(messages)
 
@@ -599,7 +639,7 @@ class Agent:
                     "arguments": self._plain(arguments),
                 }
 
-                if name in PERCEPTION_TOOLS:
+                if name in SLOW_TOOLS:
 
                     result, ok = await asyncio.to_thread(
                         self._execute_tool,
@@ -656,6 +696,25 @@ class Agent:
                     }
                 )
 
+            # O utilizador tem de ver exatamente o que vai ser feito:
+            # a pergunta é escrita pela ferramenta, não pelo modelo.
+            writer = self._pending_tool()
+
+            if writer is not None:
+
+                preview = next(
+                    m["content"] for m in reversed(messages)
+                    if m.get("tool_name") == writer.name
+                    and "confirmo" in m["content"]
+                )
+
+                yield {
+                    "type": "done",
+                    "response": preview,
+                    "trace": self._trace(messages, base, skip),
+                }
+                return
+
         # -------------------------------------------------
         # LIMITE DE ITERAÇÕES ATINGIDO
         # -------------------------------------------------
@@ -678,6 +737,75 @@ class Agent:
     # =====================================================
     # AUXILIARES
     # =====================================================
+
+    def _pending_tool(self):
+
+        """A ferramenta com uma escrita à espera de confirmação."""
+
+        for tool in getattr(self.tool_manager, "tools", []):
+
+            if getattr(tool, "pending", None) is not None:
+                return tool
+
+        return None
+
+    async def _run_confirmed(self, tool, pending) -> AsyncIterator[dict]:
+
+        """Executa a escrita que o utilizador acabou de confirmar."""
+
+        arguments = {"action": pending["name"]}
+
+        yield {"type": "tool_start", "name": tool.name, "arguments": arguments}
+
+        try:
+            result = await asyncio.to_thread(tool.run_confirmed, pending)
+            ok = True
+            response = f"Feito no GitHub.\n\n```\n{result}\n```"
+
+        except Exception as error:
+            result, ok = str(error), False
+            response = f"Não foi possível concluir: {error}"
+
+        yield {"type": "tool_end", "name": tool.name, "ok": ok, "result": result}
+
+        yield {"type": "done", "response": response, "trace": []}
+
+    def _attachment_block(self, message: str, history: list) -> str:
+
+        """Texto do anexo mais recente desta conversa (ou vazio)."""
+
+        texts = [message] + [
+            str(m.get("content") or "")
+            for m in reversed(history)
+            if m.get("role") == "user"
+        ]
+
+        for text in texts:
+
+            names = _ATTACHMENT.findall(text)
+
+            if not names:
+                continue
+
+            blocks = []
+
+            for name in names[-2:]:
+
+                result, ok = self._execute_tool(
+                    "document",
+                    {"action": "read", "name": name.strip()}
+                )
+
+                blocks.append(result)
+
+            return (
+                "O utilizador anexou ficheiros. O conteúdo está abaixo: "
+                "responde com base nele e nunca digas que não tens acesso. "
+                "Se houver mais partes, lê-as com a ferramenta document.\n\n"
+                + "\n\n".join(blocks)
+            )
+
+        return ""
 
     def _memories(self) -> list:
 
@@ -779,6 +907,10 @@ class Agent:
 
         if not ok:
             return False
+
+        # Código que falhou não pode aparecer como "feito"
+        if name == "run_code":
+            return result.startswith("SUCESSO")
 
         if name != "memory" or not isinstance(arguments, Mapping):
             return True
@@ -1037,7 +1169,12 @@ class Agent:
         """
 
         normalized = {
-            key: "".join(value.split()) if isinstance(value, str) else value
+            key: (
+                "".join(value.split())
+                # No código os espaços contam (indentação)
+                if isinstance(value, str) and key != "code"
+                else value
+            )
             for key, value in cls._plain(arguments).items()
         }
 

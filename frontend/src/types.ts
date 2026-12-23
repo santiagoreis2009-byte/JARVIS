@@ -20,6 +20,10 @@ export type Message = {
   isError?: boolean;
   // A resposta ainda está a ser produzida
   pending?: boolean;
+  // Parada pelo utilizador
+  stopped?: boolean;
+  // Quanto tempo demorou a resposta
+  durationMs?: number;
   steps?: Step[];
 };
 
@@ -36,7 +40,13 @@ export type LlmStatus = {
 // O que está a impedir o JARVIS de responder (se alguma coisa)
 export type Issue = "none" | "backend" | "ollama" | "model";
 
-export type OrbState = "idle" | "thinking" | "responding" | "offline";
+export type OrbState =
+  | "idle"
+  | "listening"
+  | "thinking"
+  | "responding"
+  | "speaking"
+  | "offline";
 
 // Vista principal da aplicação
 export type View = "chat" | "memory" | "history" | "knowledge";
@@ -56,6 +66,9 @@ export type ConversationSummary = {
   updatedAt: number;
   // Quantas perguntas foram feitas
   turns: number;
+  pinned: boolean;
+  // Excerto encontrado por uma pesquisa (null se não houver)
+  snippet: string | null;
 };
 
 // Estado do computador (GET /api/system)

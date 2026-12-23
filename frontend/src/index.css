@@ -1195,3 +1195,52 @@ body::before {
     padding: 10px 16px 14px;
   }
 }
+.composer-file {
+  margin: 0 6px 6px 0;
+  padding: 4px 10px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+textarea.composer-input {
+  resize: none;
+  max-height: 160px;
+  line-height: 1.5;
+}
+
+.message-actions {
+  display: flex;
+  gap: 6px;
+  opacity: 0.55;
+}
+
+.message-actions:hover,
+.message-actions:focus-within {
+  opacity: 1;
+}
+
+.message-actions button {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.wave[data-state="listening"] {
+  --amp: 0.5;
+  --speed: 1.2;
+}
+
+.wave[data-state="speaking"] {
+  --amp: 1;
+  --speed: 0.5;
+}

@@ -87,3 +87,77 @@
   text-transform: uppercase;
   color: var(--accent);
 }
+
+/* Pesquisa e mudança de nome */
+
+.history-input {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(8, 16, 28, 0.7);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.history-input:focus-visible {
+  border-color: var(--border-strong);
+  outline: 1px solid var(--accent);
+}
+
+.history-search {
+  width: 100%;
+  margin-bottom: 14px;
+  color-scheme: dark;
+}
+
+.history-rename {
+  flex: 1;
+  margin: 8px 0 8px 8px;
+}
+
+.history-snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Grupos por data */
+
+.history-group-title {
+  margin: 0 0 8px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* Fixar e mudar o nome */
+
+.history-action {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.history-action:hover:not(:disabled),
+.history-action.pinned {
+  color: var(--accent);
+}
+
+.history-action:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}

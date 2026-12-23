@@ -8,3 +8,11 @@ __pycache__/
 *.pyc
 node_modules/
 dist/
+# Projetos da sandbox (o repositório é público)
+backend/sandbox_projects/*
+!backend/sandbox_projects/README.md
+
+# Documentos e atalhos pessoais
+backend/documents/*
+!backend/documents/LEIA-ME.md
+backend/apps.json

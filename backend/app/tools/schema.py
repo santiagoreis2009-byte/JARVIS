@@ -3,6 +3,20 @@ class ToolSchema:
     @staticmethod
     def from_tool(tool):
 
+        # Ferramentas que declaram o seu próprio schema
+        parameters = getattr(tool, "parameters", None)
+
+        if parameters is not None:
+
+            return {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": parameters,
+                },
+            }
+
         # =====================================================
         # CALCULATOR
         # =====================================================

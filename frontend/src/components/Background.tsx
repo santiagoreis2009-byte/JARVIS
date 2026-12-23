@@ -17,6 +17,8 @@ type Particle = {
 // Velocidade do fundo conforme o estado do JARVIS
 const SPEED: Record<OrbState, number> = {
   idle: 1,
+  listening: 1.3,
+  speaking: 1.6,
   thinking: 2.4,
   responding: 1.6,
   offline: 0.25,

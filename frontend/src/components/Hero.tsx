@@ -1,4 +1,8 @@
+import { useEffect, useState } from "react";
+
 import Orb from "./Orb";
+import { fetchMemories } from "../services/api";
+import { greeting, stateLine } from "../utils/phrases";
 import Waveform from "./Waveform";
 import type { BackendStatus, Issue, OrbState } from "../types";
 
@@ -6,6 +10,7 @@ type HeroProps = {
   status: BackendStatus;
   state: OrbState;
   issue: Issue;
+  activity: string;
 };
 
 type Tone = "warm" | "cyan" | "danger" | "muted";
@@ -14,17 +19,26 @@ function describe(
   status: BackendStatus,
   state: OrbState,
   issue: Issue,
+  activity: string,
 ): { title: string; tone: Tone; line: string } {
   if (state === "thinking") {
     return {
       title: "A processar",
       tone: "cyan",
-      line: "A executar pedido // aguarda resposta",
+      line: stateLine(state, activity),
     };
   }
 
   if (state === "responding") {
-    return { title: "A responder", tone: "cyan", line: "Resposta pronta" };
+    return { title: "A responder", tone: "cyan", line: stateLine(state) };
+  }
+
+  if (state === "listening" || state === "speaking") {
+    return {
+      title: state === "listening" ? "A ouvir" : "A falar",
+      tone: "cyan",
+      line: stateLine(state),
+    };
   }
 
   if (issue === "backend") {
@@ -62,12 +76,34 @@ function describe(
   return {
     title: "Em espera",
     tone: "warm",
-    line: "Núcleo estável // à espera de comando",
+    line: stateLine("idle"),
   };
 }
 
-function Hero({ status, state, issue }: HeroProps) {
-  const info = describe(status, state, issue);
+function Hero({ status, state, issue, activity }: HeroProps) {
+  const info = describe(status, state, issue, activity);
+  const [name, setName] = useState("");
+  const [now, setNow] = useState(() => new Date());
+
+  // O nome vem da memória, se lá estiver
+  useEffect(() => {
+    if (status !== "online") return;
+
+    fetchMemories()
+      .then((items) =>
+        setName(items.find((item) => item.key === "nome")?.value ?? ""),
+      )
+      .catch(() => {
+        // Sem nome, a saudação continua a aparecer
+      });
+  }, [status]);
+
+  // A saudação muda com a hora, mesmo com a página aberta
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+
+    return () => window.clearInterval(timer);
+  }, []);
 
   return (
     <section className="hero">
@@ -79,7 +115,7 @@ function Hero({ status, state, issue }: HeroProps) {
 
         <Orb size="hero" state={state} />
 
-        <p className="stage-kicker">Núcleo de inteligência local</p>
+        <p className="stage-kicker">{greeting(now, name)}</p>
         <p className={`stage-state tone-${info.tone}`}>{info.title}</p>
 
         <Waveform state={state} />

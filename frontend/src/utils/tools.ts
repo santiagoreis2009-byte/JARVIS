@@ -103,6 +103,75 @@ export function describeTool(
         detail: text(args.location),
       };
 
+    case "web_search":
+      return {
+        runningLabel: "A pesquisar na Internet",
+        doneLabel: "Pesquisa na Internet",
+        detail: text(args.query),
+      };
+
+    case "read_page":
+      return {
+        runningLabel: text(args.note_title)
+          ? "A ler a página e a escrever a nota"
+          : "A ler a página",
+        doneLabel: text(args.note_title) ? "Nota criada da página" : "Página lida",
+        detail: text(args.url),
+      };
+
+    case "knowledge":
+      return {
+        runningLabel: "A usar as notas",
+        doneLabel: "Notas",
+        detail: text(args.title) ?? text(args.query),
+      };
+
+    case "github":
+      return {
+        runningLabel: "A consultar o GitHub",
+        doneLabel: "GitHub",
+        detail: [text(args.action), text(args.repo), text(args.path)]
+          .filter(Boolean)
+          .join(" · "),
+      };
+
+    case "library_docs":
+      return {
+        runningLabel: "A consultar a documentação",
+        doneLabel: "Documentação consultada",
+        detail: text(args.library),
+      };
+
+    case "run_code":
+      return {
+        runningLabel:
+          text(args.action) === "test" ? "A testar o código" : "A executar o código",
+        doneLabel:
+          text(args.action) === "test" ? "Testes executados" : "Código executado",
+        detail: text(args.project) ?? text(args.language),
+      };
+
+    case "reminder":
+      return {
+        runningLabel: "A tratar do lembrete",
+        doneLabel: "Lembretes",
+        detail: text(args.text),
+      };
+
+    case "document":
+      return {
+        runningLabel: "A ler os documentos",
+        doneLabel: "Documentos",
+        detail: text(args.name) ?? text(args.query),
+      };
+
+    case "open_app":
+      return {
+        runningLabel: "A abrir",
+        doneLabel: "Aberto",
+        detail: text(args.name),
+      };
+
     case "memory":
       return describeMemory(args);
 

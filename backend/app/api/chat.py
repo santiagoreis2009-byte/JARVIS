@@ -4,9 +4,11 @@ import json
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from app.models.chat import ChatRequest
+from app.models.chat import ChatRequest, ConversationUpdate
 from app.brain.brain import Brain
 from app.memory.conversation_store import build_ui_messages
+from app.memory.reminder_store import ReminderStore
+from app.tools.implementations.reminder_tool import TASK_PREFIX
 from app.tools.system_tools import SystemTools
 
 router = APIRouter()
@@ -46,7 +48,10 @@ async def chat_stream(request: ChatRequest):
 
         try:
 
-            async for event in brain.process_stream(request.message):
+            async for event in brain.process_stream(
+                request.message,
+                request.regenerate,
+            ):
 
                 yield _sse(event)
 
@@ -71,6 +76,36 @@ async def chat_stream(request: ChatRequest):
     )
 
 
+@router.post("/reminders/{reminder_id}/run")
+async def run_task(reminder_id: int):
+
+    """Executa em segundo plano uma tarefa agendada que já está na hora."""
+
+    store = ReminderStore()
+
+    task = next(
+        (
+            item for item in store.due()
+            if item["id"] == reminder_id
+            and item["text"].startswith(TASK_PREFIX)
+        ),
+        None,
+    )
+
+    # Fecha-se antes de executar, para nunca correr duas vezes
+    if task is None or not store.done(reminder_id):
+        raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+
+    command = task["text"].removeprefix(TASK_PREFIX)
+
+    try:
+        result = await brain.run_task(command)
+    except Exception as error:
+        result = f"Não consegui executar: {error}"
+
+    return {"command": command, "result": result}
+
+
 @router.post("/reset")
 async def reset():
 
@@ -89,12 +124,43 @@ async def reset():
 # =========================================================
 
 @router.get("/conversations")
-async def list_conversations():
+async def list_conversations(q: str = ""):
 
     return {
         "active": brain.conversation_id,
-        "items": brain.store.summaries(),
+        "items": brain.store.summaries(q),
     }
+
+
+@router.patch("/conversations/{conversation_id}")
+async def update_conversation(
+    conversation_id: str,
+    changes: ConversationUpdate,
+):
+
+    """Muda o nome e/ou fixa uma conversa."""
+
+    if changes.title is not None and not changes.title.strip():
+
+        raise HTTPException(
+            status_code=422,
+            detail="O nome não pode ficar vazio."
+        )
+
+    updated = brain.store.update(
+        conversation_id,
+        title=changes.title,
+        pinned=changes.pinned,
+    )
+
+    if updated is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Conversa não encontrada."
+        )
+
+    return updated
 
 
 @router.post("/conversations/{conversation_id}/open")
