@@ -1,0 +1,184 @@
+diff --git a/backend/app/agent/agent.py b/backend/app/agent/agent.py
+index d5afc3c..10ae476 100644
+--- a/backend/app/agent/agent.py
++++ b/backend/app/agent/agent.py
+@@ -4,6 +4,7 @@ import unicodedata
+ import asyncio
+ from collections.abc import AsyncIterator, Mapping
+ from app.knowledge.context import build_knowledge_block
++from app.agent.scheduling import parse_task
+ 
+ from app.memory.instructions import (
+     INSTRUCTIONS_CATEGORY,
+@@ -229,6 +230,25 @@ class Agent:
+         message: str
+     ) -> AsyncIterator[dict]:
+ 
++        # "daqui a 5 min abre o discord": agenda-se sem passar pelo modelo
++        task = parse_task(message)
++
++        if task:
++
++            yield {"type": "tool_start", "name": "reminder", "arguments": task}
++
++            result, ok = self._execute_tool("reminder", task)
++
++            yield {
++                "type": "tool_end",
++                "name": "reminder",
++                "ok": ok,
++                "result": result,
++            }
++
++            yield {"type": "done", "response": result, "trace": []}
++            return
++
+         # Cópia local do histórico recente: as mensagens intermédias
+         # (tool calls e resultados) são acrescentadas aqui.
+         # Uma escrita à espera de confirmação? Só a mensagem seguinte
+diff --git a/backend/app/agent/scheduling.py b/backend/app/agent/scheduling.py
+new file mode 100644
+index 0000000..16bc5b4
+--- /dev/null
++++ b/backend/app/agent/scheduling.py
+@@ -0,0 +1,46 @@
++"""
++Tarefas agendadas: "daqui a 5 min abre o discord".
++
++Reconhece-se por código (sem depender do modelo) e guarda-se como um
++lembrete "Tarefa: ...". À hora certa, o frontend envia o pedido ao chat.
++"""
++
++import re
++
++TASK_PREFIX = "Tarefa: "
++
++_UNITS = r"(segundos?|seg|s|minutos?|mins?|m|horas?|h)"
++_WHEN = rf"(?:(?:daqui a|dentro de|em)\s+(\d+)\s*{_UNITS}\b|[aà]s\s+(\d{{1,2}}[:h](?:\d{{2}})?))"
++
++# Só pedidos que são ordens (lembretes normais ficam para o modelo)
++_VERBS = (
++    r"(?:abre|abrir|d[aá]|diz|mostra|lista|pesquisa|procura|l[eê]|resume|"
++    r"v[eê]|faz|corre|consulta|verifica)\b"
++)
++
++_BEFORE = re.compile(rf"^\s*{_WHEN}[\s,]+({_VERBS}.*)$", re.I | re.S)
++_AFTER = re.compile(rf"^\s*({_VERBS}.*?)[\s,]+{_WHEN}\s*[.!]?\s*$", re.I | re.S)
++
++
++def parse_task(message: str):
++    """Argumentos para a ferramenta reminder, ou None se não for tarefa."""
++    before = _BEFORE.match(message)
++    after = None if before else _AFTER.match(message)
++
++    if before:
++        amount, unit, hour, command = before.groups()
++    elif after:
++        command, amount, unit, hour = after.groups()
++    else:
++        return None
++
++    arguments = {"action": "create", "text": TASK_PREFIX + command.strip()}
++
++    if hour:
++        arguments["at"] = hour
++    else:
++        unit = unit.lower()
++        factor = 60 if unit.startswith("h") else 1 / 60 if unit.startswith("s") else 1
++        arguments["in_minutes"] = int(amount) * factor
++
++    return arguments
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 3b2129a..bede819 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -1,11 +1,9 @@
+-import ReminderAlerts from "./components/ReminderAlerts";
+ import Home from "./pages/Home";
+ 
+ function App() {
+   return (
+     <>
+       <Home />
+-      <ReminderAlerts />
+     </>
+   );
+ }
+diff --git a/frontend/src/components/ReminderAlerts.tsx b/frontend/src/components/ReminderAlerts.tsx
+index 1a03699..d7be69c 100644
+--- a/frontend/src/components/ReminderAlerts.tsx
++++ b/frontend/src/components/ReminderAlerts.tsx
+@@ -8,10 +8,23 @@ type Reminder = {
+   due_at: number;
+ };
+ 
+-const CHECK_EVERY_MS = 10_000;
++const CHECK_EVERY_MS = 5_000;
++const TASK_PREFIX = "Tarefa: ";
++
++type Props = {
++  onTask: (command: string) => void;
++  busy: boolean;
++};
+ 
+ // Pergunta ao backend, de tempos a tempos, se há lembretes na hora
+-export default function ReminderAlerts() {
++export default function ReminderAlerts({ onTask, busy }: Props) {
++  // Referências para o temporizador ver sempre os valores atuais
++  const latest = useRef({ onTask, busy });
++
++  useEffect(() => {
++    latest.current = { onTask, busy };
++  });
++
+   const [items, setItems] = useState<Reminder[]>([]);
+   const notified = useRef(new Set<number>());
+ 
+@@ -25,9 +38,25 @@ export default function ReminderAlerts() {
+         const response = await fetch(`${API_URL}/api/reminders/due`);
+         if (!response.ok) return;
+ 
+-        const due: Reminder[] = await response.json();
++        const all: Reminder[] = await response.json();
++        const due = all.filter((item) => !item.text.startsWith(TASK_PREFIX));
++        const task = all.find((item) => item.text.startsWith(TASK_PREFIX));
+         setItems(due);
+ 
++        // Uma tarefa de cada vez, e só quando o chat está livre. Fecha-se
++        // antes de executar, para nunca correr duas vezes.
++        if (task && !latest.current.busy) {
++          const closed = await fetch(
++            `${API_URL}/api/reminders/${task.id}/done`,
++            { method: "POST" },
++          );
++
++          if (closed.ok) {
++            latest.current.busy = true;
++            latest.current.onTask(task.text.slice(TASK_PREFIX.length));
++          }
++        }
++
+         for (const item of due) {
+           if (notified.current.has(item.id)) continue;
+           notified.current.add(item.id);
+diff --git a/frontend/src/pages/Home.tsx b/frontend/src/pages/Home.tsx
+index f592e17..a986f60 100644
+--- a/frontend/src/pages/Home.tsx
++++ b/frontend/src/pages/Home.tsx
+@@ -13,6 +13,7 @@ import GestureControl from "../components/GestureControl";
+ import HoloDesk from "../components/HoloDesk";
+ import VoiceDock from "../components/VoiceDock";
+ import ScreenBadge from "../components/ScreenBadge";
++import ReminderAlerts from "../components/ReminderAlerts";
+ import { useChat } from "../hooks/useChat";
+ import { useBackendStatus } from "../hooks/useBackendStatus";
+ import { useScreenVision } from "../hooks/useScreenVision";
+@@ -273,6 +274,8 @@ function Home() {
+       {/* Indicador de partilha do ecrã: sempre visível enquanto ativa */}
+       <ScreenBadge screen={screen} />
+ 
++      <ReminderAlerts onTask={send} busy={isLoading} />
++
+       {gesturesOn && (
+         <GestureControl
+           onSwipe={handleSwipe}

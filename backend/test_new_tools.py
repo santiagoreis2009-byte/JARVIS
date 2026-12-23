@@ -69,12 +69,19 @@ def test_documents(tmp_path):
         tool.execute({"action": "read", "name": "../segredo.txt"})
 
 
-def test_open_only_listed(tmp_path):
+def test_open_apps(tmp_path):
     opened = []
-    tool = OpenAppTool(config=tmp_path / "nada.json", launcher=opened.append)
+    tool = OpenAppTool(
+        config=tmp_path / "nada.json",
+        launcher=opened.append,
+        installed=lambda: {"Spotify": "Spotify.id"},
+    )
 
     tool.execute({"action": "open", "name": "Calculadora"})
     assert opened == ["calc.exe"]
+
+    tool.execute({"action": "open", "name": "spotfy"})
+    assert opened[-1] == "shell:AppsFolder\\Spotify.id"
 
     with pytest.raises(OpenAppError):
         tool.execute({"action": "open", "name": "cmd.exe /c del"})

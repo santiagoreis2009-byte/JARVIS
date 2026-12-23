@@ -15,6 +15,9 @@ from app.memory.instructions import (
     resolve_instruction_key,
 )
 
+# Linha que o chat junta à mensagem quando há um anexo
+_ATTACHMENT = re.compile(r"\[Ficheiro anexado: (.+)\]")
+
 # Ferramentas de perceção: demoram, por isso correm fora do ciclo principal
 PERCEPTION_TOOLS = {"screen_analyze"}
 
@@ -276,6 +279,22 @@ class Agent:
                 1 if instructions else 0,
                 {"role": "system", "content": knowledge}
             )
+        # Anexos: o texto vai já para o modelo, sem depender de ele
+        # se lembrar de chamar a ferramenta document
+        attachment = self._attachment_block(message, messages)
+
+        if attachment:
+
+            last = len(messages)
+
+            if messages and messages[-1].get("role") == "user":
+                last -= 1
+
+            messages.insert(
+                last,
+                {"role": "system", "content": attachment}
+            )
+
         # Tudo o que for acrescentado depois deste ponto é "rasto"
         base = len(messages)
 
@@ -750,6 +769,43 @@ class Agent:
         yield {"type": "tool_end", "name": tool.name, "ok": ok, "result": result}
 
         yield {"type": "done", "response": response, "trace": []}
+
+    def _attachment_block(self, message: str, history: list) -> str:
+
+        """Texto do anexo mais recente desta conversa (ou vazio)."""
+
+        texts = [message] + [
+            str(m.get("content") or "")
+            for m in reversed(history)
+            if m.get("role") == "user"
+        ]
+
+        for text in texts:
+
+            names = _ATTACHMENT.findall(text)
+
+            if not names:
+                continue
+
+            blocks = []
+
+            for name in names[-2:]:
+
+                result, ok = self._execute_tool(
+                    "document",
+                    {"action": "read", "name": name.strip()}
+                )
+
+                blocks.append(result)
+
+            return (
+                "O utilizador anexou ficheiros. O conteúdo está abaixo: "
+                "responde com base nele e nunca digas que não tens acesso. "
+                "Se houver mais partes, lê-as com a ferramenta document.\n\n"
+                + "\n\n".join(blocks)
+            )
+
+        return ""
 
     def _memories(self) -> list:
 

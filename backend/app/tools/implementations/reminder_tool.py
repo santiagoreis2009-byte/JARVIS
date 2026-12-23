@@ -8,6 +8,7 @@ from app.memory.reminder_store import ReminderStore
 from app.tools.base_tool import BaseTool
 
 MAX_TEXT_CHARS = 200
+TASK_PREFIX = "Tarefa: "
 MAX_MINUTES = 60 * 24 * 366
 
 _HOUR = re.compile(r"^(\d{1,2})\s*[:hH]\s*(\d{2})?$")
@@ -27,7 +28,10 @@ class ReminderTool(BaseTool):
 
     description = (
         "Lembretes e temporizadores. Usa para 'lembra-me de...', alarmes e "
-        "temporizadores, e para listar ou cancelar lembretes."
+        "temporizadores, e para listar ou cancelar lembretes. Também agenda "
+        "ações para mais tarde: se o utilizador pedir para FAZERES algo "
+        "daqui a um tempo ou a uma hora (abrir, listar, pesquisar...), usa "
+        "action=create com command e NÃO faças a ação agora."
     )
 
     parameters = {
@@ -35,6 +39,14 @@ class ReminderTool(BaseTool):
         "properties": {
             "action": {"type": "string", "enum": ["create", "list", "cancel"]},
             "text": {"type": "string", "description": "O que lembrar."},
+            "command": {
+                "type": "string",
+                "description": (
+                    "Ação que tu executas à hora marcada, escrita como ordem "
+                    "e sem o tempo. Ex.: 'daqui a 5 min abre o discord' -> "
+                    "command='abre o discord'. Não uses em lembretes."
+                ),
+            },
             "in_minutes": {
                 "type": "number",
                 "description": "Daqui a quantos minutos (2 horas = 120).",
@@ -85,9 +97,21 @@ class ReminderTool(BaseTool):
 
     def _create(self, arguments) -> str:
         text = " ".join(str(arguments.get("text") or "").split())
+        command = " ".join(str(arguments.get("command") or "").split())
+
+        if command:
+            text = TASK_PREFIX + command
+
         text = text[:MAX_TEXT_CHARS] or "Temporizador"
         due = self._due(arguments)
         number = self.store.add(text, due.timestamp())
+
+        if command:
+            return (
+                f"Tarefa {number} agendada: «{command}» em "
+                f"{_when(due.timestamp())}. A janela do JARVIS tem de estar "
+                "aberta."
+            )
 
         return (
             f"Lembrete {number} criado: «{text}» em {_when(due.timestamp())}. "

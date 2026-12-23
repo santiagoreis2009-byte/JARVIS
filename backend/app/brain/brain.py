@@ -11,6 +11,21 @@ from app.llm.manager import LLMManager
 from app.llm.ollama import OllamaLLM
 
 
+class _TaskMemory:
+
+    """A memória normal, mas o histórico é só o pedido da tarefa."""
+
+    def __init__(self, memory, command: str):
+        self._memory = memory
+        self._command = command
+
+    def history(self):
+        return [{"role": "user", "content": self._command}]
+
+    def __getattr__(self, name):
+        return getattr(self._memory, name)
+
+
 class Brain:
 
     def __init__(self):
@@ -107,6 +122,18 @@ class Brain:
                 "[historico] Não foi possível guardar a conversa: "
                 f"{error}"
             )
+
+    async def run_task(self, command: str) -> str:
+
+        """Executa uma tarefa agendada sem mexer na conversa."""
+
+        agent = Agent(
+            self.tool_manager,
+            self.llm,
+            _TaskMemory(self.memory, command)
+        )
+
+        return await agent.run(command)
 
     # =========================================================
     # PROCESSAR MENSAGEM (resposta completa)

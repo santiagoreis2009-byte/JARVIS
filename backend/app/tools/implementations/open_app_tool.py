@@ -1,10 +1,12 @@
 """
-Ferramenta do Agent: abrir programas, pastas e sites de uma lista tua.
+Ferramenta do Agent: abrir programas, pastas e sites.
 
-A lista está em backend/apps.json. O modelo só pode escolher um nome da
-lista: não consegue indicar caminhos, comandos nem argumentos.
+Primeiro procura na tua lista (backend/apps.json) e depois nas
+aplicações do menu Iniciar do Windows. O modelo só indica um nome:
+não consegue indicar caminhos, comandos nem argumentos.
 """
 
+import difflib
 import json
 import os
 import subprocess
@@ -43,13 +45,72 @@ def default_launcher(target: str):
         subprocess.Popen([opener, target])
 
 
+def installed_apps() -> dict:
+    """Nome -> AppID de tudo o que está no menu Iniciar do Windows."""
+    if sys.platform != "win32":
+        return {}
+
+    command = (
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+        "Get-StartApps | ConvertTo-Json -Compress"
+    )
+
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", command],
+            capture_output=True,
+            encoding="utf-8-sig",
+            timeout=20,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        data = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise OpenAppError(
+            "Não consegui ler as aplicações do Windows."
+        ) from error
+
+    if isinstance(data, dict):
+        data = [data]
+
+    return {
+        app["Name"]: app["AppID"]
+        for app in data
+        if not _plain(app["Name"]).startswith(("uninstall", "desinstalar"))
+    }
+
+
+def find_app(query: str, names) -> list[str]:
+    """Nomes que correspondem ao pedido (um só = certeza suficiente)."""
+    wanted = _plain(query)
+
+    if not wanted:
+        return []
+
+    plain = {name: _plain(name) for name in names}
+
+    exact = [name for name, p in plain.items() if p == wanted]
+
+    if exact:
+        return exact[:1]
+
+    partial = sorted((n for n, p in plain.items() if wanted in p), key=len)
+
+    if partial:
+        return partial[:5]
+
+    close = difflib.get_close_matches(wanted, plain.values(), n=3, cutoff=0.7)
+
+    return [name for name, p in plain.items() if p in close]
+
+
 class OpenAppTool(BaseTool):
 
     name = "open_app"
 
     description = (
-        "Abre um programa, pasta ou site no computador. Usa só quando o "
-        "utilizador pedir para abrir algo. action=list mostra o que há."
+        "Abre qualquer aplicação instalada, ou uma pasta ou site da lista. "
+        "Usa só quando o utilizador pedir para abrir algo. "
+        "action=list mostra o que há."
     )
 
     parameters = {
@@ -63,9 +124,10 @@ class OpenAppTool(BaseTool):
 
     keywords = []
 
-    def __init__(self, config=None, launcher=None):
+    def __init__(self, config=None, launcher=None, installed=None):
         self.config = Path(config) if config else CONFIG
         self._launcher = launcher or default_launcher
+        self._installed = installed or installed_apps
 
     def can_handle(self, message: str) -> bool:
         return False
@@ -92,7 +154,8 @@ class OpenAppTool(BaseTool):
         names = ", ".join(app["name"] for app in apps)
 
         if str(arguments.get("action") or "").lower() == "list":
-            return f"Posso abrir: {names}."
+            found = ", ".join(sorted(self._installed()))
+            return f"Posso abrir: {names}. Instaladas: {found}."
 
         wanted = _plain(arguments.get("name") or "")
 
@@ -116,7 +179,23 @@ class OpenAppTool(BaseTool):
 
                 return f"Aberto: {app['name']}."
 
-        raise OpenAppError(
-            f"Isso não está na lista. Posso abrir: {names}. Para juntar mais, "
-            "edita backend/apps.json."
-        )
+        installed = self._installed()
+        matches = find_app(arguments.get("name") or "", installed)
+
+        if not matches:
+            raise OpenAppError(
+                "Não encontrei essa aplicação instalada. Podes juntá-la "
+                "em backend/apps.json."
+            )
+
+        if len(matches) > 1:
+            raise OpenAppError(
+                "Há várias, pergunta qual: " + ", ".join(matches)
+            )
+
+        try:
+            self._launcher("shell:AppsFolder\\" + installed[matches[0]])
+        except OSError as error:
+            raise OpenAppError(f"Não consegui abrir «{matches[0]}».") from error
+
+        return f"Aberto: {matches[0]}."

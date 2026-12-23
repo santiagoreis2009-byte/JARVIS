@@ -1,0 +1,283 @@
+diff --git a/backend/app/api/files.py b/backend/app/api/files.py
+new file mode 100644
+index 0000000..f277e4f
+--- /dev/null
++++ b/backend/app/api/files.py
+@@ -0,0 +1,76 @@
++"""
++Anexos do chat: guarda o ficheiro na pasta de documentos, onde a
++ferramenta document o consegue ler. As imagens são descritas pelo modelo
++de visão e guarda-se o texto (nome.png.txt).
++"""
++
++import re
++from pathlib import Path
++
++from fastapi import APIRouter, File, Header, HTTPException, UploadFile
++
++from app.tools.implementations.document_tool import (
++    MAX_FILE_BYTES,
++    TYPES,
++    DocumentTool,
++)
++
++router = APIRouter()
++
++IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
++
++
++def _free_path(folder: Path, name: str) -> Path:
++    """Nunca substitui um ficheiro que já existe."""
++    path = folder / name
++    number = 2
++
++    while path.exists():
++        path = folder / f"{Path(name).stem} ({number}){Path(name).suffix}"
++        number += 1
++
++    return path
++
++
++async def _describe(raw: bytes, name: str) -> str:
++    try:
++        from app.perception.vision.image_processor import prepare_image
++        from app.perception.vision.model import OllamaVisionModel
++
++        image = prepare_image(raw, source=name)
++        result = await OllamaVisionModel().analyze(image)
++    except Exception as error:  # noqa: BLE001
++        raise HTTPException(422, f"Não consegui ler a imagem: {error}")
++
++    return result.text
++
++
++@router.post("/files")
++async def upload(
++    file: UploadFile = File(...),
++    # Este cabeçalho impede que outros sites enviem ficheiros para aqui
++    x_jarvis: str = Header(...),
++):
++    name = re.split(r"[\\/]", file.filename or "")[-1]
++    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(" .")
++    suffix = Path(name).suffix.lower()
++
++    if not name or suffix not in TYPES | IMAGE_TYPES:
++        raise HTTPException(415, "Tipo de ficheiro não suportado.")
++
++    raw = await file.read(MAX_FILE_BYTES + 1)
++
++    if len(raw) > MAX_FILE_BYTES:
++        raise HTTPException(413, "O ficheiro tem mais de 20 MB.")
++
++    if suffix in IMAGE_TYPES:
++        raw = (await _describe(raw, name)).encode("utf-8")
++        name += ".txt"
++
++    folder = DocumentTool().folder()
++    folder.mkdir(parents=True, exist_ok=True)
++
++    path = _free_path(folder, name)
++    path.write_bytes(raw)
++
++    return {"name": path.name}
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 66d97a1..194fb27 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -5,6 +5,7 @@ from app.api.voice import router as voice_router
+ from app.api.chat import router as chat_router
+ from app.knowledge.api import router as knowledge_router
+ from app.api.reminders import router as reminders_router
++from app.api.files import router as files_router
+ 
+ # A perceção é opcional: se falhar ao carregar, o resto do JARVIS
+ # continua a funcionar.
+@@ -28,6 +29,7 @@ app.include_router(chat_router, prefix="/api")
+ app.include_router(voice_router)
+ app.include_router(knowledge_router)
+ app.include_router(reminders_router, prefix="/api")
++app.include_router(files_router, prefix="/api")
+ 
+ if perception_router is not None:
+     app.include_router(perception_router, prefix="/api")
+diff --git a/frontend/src/components/ChatInput.tsx b/frontend/src/components/ChatInput.tsx
+index 97fc286..1304b76 100644
+--- a/frontend/src/components/ChatInput.tsx
++++ b/frontend/src/components/ChatInput.tsx
+@@ -1,5 +1,6 @@
+ import { useEffect, useRef, useState } from "react";
+ 
++import { uploadFile } from "../services/files";
+ import type { Draft } from "../types";
+ 
+ type ChatInputProps = {
+@@ -11,6 +12,28 @@ type ChatInputProps = {
+ function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
+   const [value, setValue] = useState(draft?.text ?? "");
+   const inputRef = useRef<HTMLInputElement>(null);
++  const fileRef = useRef<HTMLInputElement>(null);
++  const [files, setFiles] = useState<string[]>([]);
++  const [uploading, setUploading] = useState(false);
++  const [error, setError] = useState("");
++
++  async function attach(list: FileList | null) {
++    if (!list?.length || uploading) return;
++
++    setUploading(true);
++    setError("");
++
++    for (const file of Array.from(list)) {
++      try {
++        const name = await uploadFile(file);
++        setFiles((current) => [...current, name]);
++      } catch (problem) {
++        setError(`${file.name}: ${(problem as Error).message}`);
++      }
++    }
++
++    setUploading(false);
++  }
+ 
+   // Foca o campo (e coloca o cursor no fim) quando fica disponível
+   useEffect(() => {
+@@ -23,17 +46,62 @@ function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
+   }, [disabled]);
+ 
+   function submit() {
+-    if (!value.trim() || disabled) return;
++    if ((!value.trim() && !files.length) || disabled || uploading) return;
++
++    const attached = files.map((name) => `[Ficheiro anexado: ${name}]`);
++    const text = value.trim() || "Lê e resume o ficheiro anexado.";
+ 
+-    onSend(value);
++    onSend([text, ...attached].join("\n"));
+     setValue("");
++    setFiles([]);
++    setError("");
+   }
+ 
+   return (
+-    <div className="composer">
++    <div
++      className="composer"
++      onDragOver={(e) => e.preventDefault()}
++      onDrop={(e) => {
++        e.preventDefault();
++        attach(e.dataTransfer.files);
++      }}
++    >
+       <p className="composer-label">Entrada de comando</p>
+ 
++      {files.map((name) => (
++        <button
++          key={name}
++          className="composer-file"
++          onClick={() => setFiles(files.filter((n) => n !== name))}
++          title="Retirar da mensagem"
++        >
++          {name} ✕
++        </button>
++      ))}
++
+       <div className="composer-box">
++        <input
++          ref={fileRef}
++          type="file"
++          hidden
++          multiple
++          accept=".pdf,.docx,.txt,.md,.csv,.json,.log,.png,.jpg,.jpeg,.webp"
++          onChange={(e) => {
++            attach(e.target.files);
++            e.target.value = "";
++          }}
++        />
++
++        <button
++          className="send-button"
++          onClick={() => fileRef.current?.click()}
++          disabled={disabled || uploading}
++          aria-label="Anexar ficheiro"
++          title="Anexar ficheiro"
++        >
++          {uploading ? "…" : "📎"}
++        </button>
++
+         <input
+           ref={inputRef}
+           className="composer-input"
+@@ -52,7 +120,9 @@ function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
+         <button
+           className="send-button"
+           onClick={submit}
+-          disabled={disabled || !value.trim()}
++          disabled={
++            disabled || uploading || (!value.trim() && !files.length)
++          }
+           aria-label="Enviar mensagem"
+         >
+           <svg
+@@ -71,7 +141,12 @@ function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
+         </button>
+       </div>
+ 
+-      <p className="composer-hint">Enter para enviar</p>
++      <p className="composer-hint">
++        {error ||
++          (uploading
++            ? "A carregar o ficheiro..."
++            : "Enter para enviar · arrasta um ficheiro para anexar")}
++      </p>
+     </div>
+   );
+ }
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 50eaafa..57c09aa 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -1194,4 +1194,15 @@ body::before {
+   .composer {
+     padding: 10px 16px 14px;
+   }
+-}
+\ No newline at end of file
++}
++.composer-file {
++  margin: 0 6px 6px 0;
++  padding: 4px 10px;
++  border: 1px solid currentColor;
++  border-radius: 8px;
++  background: transparent;
++  color: inherit;
++  font: inherit;
++  font-size: 12px;
++  cursor: pointer;
++}
+diff --git a/frontend/src/services/files.ts b/frontend/src/services/files.ts
+new file mode 100644
+index 0000000..d2411d1
+--- /dev/null
++++ b/frontend/src/services/files.ts
+@@ -0,0 +1,22 @@
++import { API_URL } from "./api";
++
++export async function uploadFile(file: File): Promise<string> {
++  const body = new FormData();
++  body.append("file", file);
++
++  const response = await fetch(`${API_URL}/api/files`, {
++    method: "POST",
++    headers: { "X-Jarvis": "1" },
++    body,
++  });
++
++  const data = await response.json().catch(() => ({}));
++
++  if (!response.ok) {
++    throw new Error(
++      typeof data.detail === "string" ? data.detail : "Não consegui carregar.",
++    );
++  }
++
++  return data.name;
++}
