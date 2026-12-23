@@ -298,9 +298,51 @@ class Agent:
                 1 if instructions else 0,
                 {"role": "system", "content": knowledge}
             )
+
+            # Só se mostra o passo se houver mesmo notas relevantes
+            # (o bloco traz sempre as regras da memória)
+            if "\n### " in knowledge:
+
+                yield {
+                    "type": "tool_start",
+                    "name": "context",
+                    "arguments": {},
+                }
+
+                yield {
+                    "type": "tool_end",
+                    "name": "context",
+                    "ok": True,
+                    "result": "",
+                }
         # Anexos: o texto vai já para o modelo, sem depender de ele
         # se lembrar de chamar a ferramenta document
-        attachment = self._attachment_block(message, messages)
+        attached = self._has_attachment(message, messages)
+
+        if attached:
+
+            yield {
+                "type": "tool_start",
+                "name": "attachment",
+                "arguments": {},
+            }
+
+        # Noutra thread: ler um PDF grande demora, e assim o aviso
+        # chega ao ecrã antes de a leitura acabar
+        attachment = await asyncio.to_thread(
+            self._attachment_block,
+            message,
+            messages
+        )
+
+        if attached:
+
+            yield {
+                "type": "tool_end",
+                "name": "attachment",
+                "ok": "Erro ao executar a ferramenta" not in attachment,
+                "result": "",
+            }
 
         if attachment:
 
@@ -879,6 +921,17 @@ class Agent:
         yield {"type": "tool_end", "name": tool.name, "ok": ok, "result": result}
 
         yield {"type": "done", "response": response, "trace": []}
+
+    @staticmethod
+    def _has_attachment(message: str, history: list) -> bool:
+
+        """Há algum ficheiro anexado nesta conversa?"""
+
+        return bool(_ATTACHMENT.search(message)) or any(
+            _ATTACHMENT.search(str(item.get("content") or ""))
+            for item in history
+            if item.get("role") == "user"
+        )
 
     def _attachment_block(self, message: str, history: list) -> str:
 

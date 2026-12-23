@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { resetConversation, stopMessage, streamMessage } from "../services/api";
 import { describeFailure } from "../utils/errors";
-import { describeTool } from "../utils/tools";
+import { describeTool, REPEATABLE_STEPS } from "../utils/tools";
 import type { ChatEvent, Message, Step } from "../types";
 
 // idle: nada a acontecer
@@ -329,7 +329,8 @@ export function useChat() {
     const question = messages[messages.length - 2];
 
     if (reply?.sender !== "jarvis" || question?.sender !== "user") return;
-    if (reply.pending || reply.steps?.length) return;
+    if (reply.pending) return;
+    if (reply.steps?.some((step) => !REPEATABLE_STEPS.includes(step.name))) return;
 
     void send(question.text, true);
   }, [messages, send]);

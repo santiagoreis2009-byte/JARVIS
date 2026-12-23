@@ -15,6 +15,13 @@ from app.llm.ollama import OllamaLLM
 
 STOPPED_NOTE = "(Resposta interrompida)"
 
+# Ferramentas que só consultam: repetir a resposta não muda nada.
+# Igual a REPEATABLE_STEPS em frontend/src/utils/tools.ts
+READ_ONLY_TOOLS = {
+    "calculator", "time", "system_info", "weather", "web_search",
+    "library_docs", "document", "screen_analyze",
+}
+
 
 class TaskError(Exception):
 
@@ -194,8 +201,8 @@ class Brain:
 
         """
         Retira a última pergunta e resposta, para a repetir sem ficar
-        duplicada. Recusa se essa resposta usou ferramentas, porque
-        repetir voltaria a fazer as ações.
+        duplicada. Recusa se essa resposta usou ferramentas que fazem
+        ações (guardar, apagar, abrir, executar...), porque repetir voltaria a fazer as ações.
         """
 
         history = self.memory.history()
@@ -208,7 +215,11 @@ class Brain:
             if history[index].get("content") != message:
                 break
 
-            if any(m.get("role") == "tool" for m in history[index:]):
+            if any(
+                m.get("role") == "tool"
+                and m.get("tool_name") not in READ_ONLY_TOOLS
+                for m in history[index:]
+            ):
                 return False
 
             del history[index:]

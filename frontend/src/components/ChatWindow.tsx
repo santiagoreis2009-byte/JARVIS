@@ -9,6 +9,7 @@ import {
 import ActivityList from "./ActivityList";
 import Markdown from "./Markdown";
 import TypingIndicator from "./TypingIndicator";
+import { REPEATABLE_STEPS } from "../utils/tools";
 import type { Message } from "../types";
 
 type ChatWindowProps = {
@@ -190,7 +191,10 @@ function ChatWindow({
                     }${formatted ? " md" : ""}`}
                   >
                     {isWaiting ? (
-                      <TypingIndicator />
+                      <div className="typing-status" role="status">
+                        <TypingIndicator />
+                        <span>A preparar uma resposta…</span>
+                      </div>
                     ) : formatted ? (
                       <Markdown text={message.text} />
                     ) : (
@@ -231,7 +235,7 @@ function ChatWindow({
 
                     {onRegenerate &&
                       !isLoading &&
-                      !steps.length &&
+                      steps.every((step) => REPEATABLE_STEPS.includes(step.name)) &&
                       message === messages[messages.length - 1] &&
                       messages[messages.length - 2]?.sender === "user" && (
                         <button type="button" onClick={onRegenerate}>

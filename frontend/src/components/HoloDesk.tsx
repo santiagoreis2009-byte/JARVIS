@@ -222,7 +222,7 @@ function HoloDesk({
         </div>
 
         <div className="holo-top-right">
-          <StatusBar status={status} llm={llm} isThinking={isLoading} />
+          <StatusBar status={status} llm={llm} isThinking={isLoading} activity={activity} />
 
           <button
             className="holo-exit"

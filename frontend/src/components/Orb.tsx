@@ -1,6 +1,7 @@
 import { useId, useRef, type CSSProperties } from "react";
 
 import "./Orb.css";
+import { useOrbMotion } from "../hooks/useOrbMotion";
 import { useOrbTilt } from "../hooks/useOrbTilt";
 import type { OrbState } from "../types";
 
@@ -31,6 +32,9 @@ function Orb({ size, state }: OrbProps) {
 
   // Só o orbe grande reage ao rato
   useOrbTilt(rootRef, size === "hero");
+
+  // Passagem suave entre estados
+  useOrbMotion(rootRef, state);
 
   const bandId = `${uid}-band`;
   const coreId = `${uid}-core`;
@@ -187,13 +191,15 @@ function Orb({ size, state }: OrbProps) {
             {/* Camada 5: núcleo (frente) */}
             <div className="jv-layer jv-l-core">
               <svg className="jv-svg" viewBox="0 0 200 200">
-                <circle
-                  className="jv-ripple"
-                  cx="100"
-                  cy="100"
-                  r="32"
-                  fill="none"
-                />
+                <g className="jv-ripple-wrap">
+                  <circle
+                    className="jv-ripple"
+                    cx="100"
+                    cy="100"
+                    r="32"
+                    fill="none"
+                  />
+                </g>
 
                 <g className="jv-core-group">
                   <circle

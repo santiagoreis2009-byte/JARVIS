@@ -215,11 +215,17 @@ function Home() {
     .at(-1)
     ?.steps?.find((item) => item.status === "running");
 
-  const activity = step
-    ? [step.runningLabel, step.name === "open_app" ? step.detail : ""]
-        .filter(Boolean)
-        .join(" ")
-    : "";
+  let activity = "";
+
+  if (step) {
+    activity = [step.runningLabel, step.name === "open_app" ? step.detail : ""]
+      .filter(Boolean)
+      .join(" ");
+  } else if (phase === "thinking") {
+    activity = "A preparar uma resposta";
+  } else if (phase === "responding") {
+    activity = "A responder";
+  }
 
   if (phase === "thinking" || phase === "tool") {
     orbState = "thinking";
@@ -348,7 +354,12 @@ function Home() {
           />
 
           <div className="main">
-            <Header status={status} llm={llm} isThinking={isLoading} />
+            <Header
+              status={status}
+              llm={llm}
+              isThinking={isLoading}
+              activity={activity}
+            />
 
             <button
               type="button"
