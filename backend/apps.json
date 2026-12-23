@@ -1,0 +1,8 @@
+[
+  { "name": "bloco de notas", "target": "notepad.exe", "aliases": ["notepad"] },
+  { "name": "calculadora", "target": "calc.exe", "aliases": [] },
+  { "name": "explorador", "target": "explorer.exe", "aliases": ["ficheiros"] },
+  { "name": "transferências", "target": "~/Downloads", "aliases": ["downloads"] },
+  { "name": "documentos do jarvis", "target": "%USERPROFILE%/Desktop/Jarvis/backend/documents", "aliases": ["pasta de documentos"] },
+  { "name": "youtube", "target": "https://www.youtube.com", "aliases": [] }
+]
