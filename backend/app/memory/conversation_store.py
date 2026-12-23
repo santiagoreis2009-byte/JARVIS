@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import time
+import unicodedata
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,6 +12,10 @@ from pathlib import Path
 DB_PATH = Path(__file__).resolve().parent / "jarvis_conversations.db"
 
 TITLE_MAX = 60
+
+# Caracteres à volta do texto encontrado numa pesquisa
+SNIPPET_BEFORE = 30
+SNIPPET_AFTER = 60
 
 # Resultados de ferramentas que indicam que a ferramenta falhou
 # (mensagens criadas pelo Agent)
@@ -24,7 +29,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -56,6 +62,49 @@ def make_title(message: str) -> str:
     return title
 
 
+def _fold(text: str) -> tuple[str, list[int]]:
+
+    """
+    Texto sem acentos nem maiúsculas, para pesquisar. Devolve também,
+    para cada carácter, a posição de onde veio no texto original.
+    """
+
+    chars = []
+    positions = []
+
+    for index, char in enumerate(text):
+
+        for part in unicodedata.normalize("NFKD", char.casefold()):
+
+            if not unicodedata.combining(part):
+                chars.append(part)
+                positions.append(index)
+
+    return "".join(chars), positions
+
+
+def _snippet(content: str, needle: str) -> str | None:
+
+    """Excerto à volta da primeira ocorrência, ou None se não houver."""
+
+    text = " ".join(content.split())
+
+    folded, positions = _fold(text)
+
+    found = folded.find(needle)
+
+    if found < 0:
+        return None
+
+    start = max(positions[found] - SNIPPET_BEFORE, 0)
+    end = positions[found + len(needle) - 1] + 1 + SNIPPET_AFTER
+
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(text) else ""
+
+    return prefix + text[start:end].strip() + suffix
+
+
 class ConversationStore:
 
     """
@@ -71,6 +120,19 @@ class ConversationStore:
 
         with self._session() as conn:
             conn.executescript(SCHEMA)
+
+            # Bases criadas antes de existirem conversas fixadas
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(conversations)")
+            }
+
+            if "pinned" not in columns:
+
+                conn.execute(
+                    "ALTER TABLE conversations "
+                    "ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"
+                )
 
     @contextmanager
     def _session(self) -> Iterator[sqlite3.Connection]:
@@ -168,30 +230,130 @@ class ConversationStore:
     # LER
     # =====================================================
 
-    def summaries(self) -> list[dict]:
+    def summaries(self, query: str = "") -> list[dict]:
 
-        """Lista de conversas, da mais recente para a mais antiga."""
+        """
+        Lista de conversas: primeiro as fixadas, depois da mais recente
+        para a mais antiga.
+
+        Com uma pesquisa, devolve só as que a têm no título ou no que
+        foi dito (perguntas e respostas), com um excerto no segundo caso.
+        """
+
+        needle = _fold(" ".join(query.split()))[0]
 
         with self._session() as conn:
 
             rows = conn.execute(
-                "SELECT c.id, c.title, c.updated_at, "
+                "SELECT c.id, c.title, c.updated_at, c.pinned, "
                 "  (SELECT COUNT(*) FROM messages m "
                 "   WHERE m.conversation_id = c.id "
                 "   AND m.role = 'user') AS turns "
                 "FROM conversations c "
-                "ORDER BY c.updated_at DESC"
+                "ORDER BY c.pinned DESC, c.updated_at DESC"
             ).fetchall()
 
-        return [
-            {
-                "id": row["id"],
-                "title": row["title"],
-                "updated_at": int(row["updated_at"] * 1000),
-                "turns": row["turns"],
-            }
-            for row in rows
-        ]
+            snippets = self._search(conn, needle) if needle else {}
+
+        items = []
+
+        for row in rows:
+
+            if (
+                needle
+                and row["id"] not in snippets
+                and needle not in _fold(row["title"])[0]
+            ):
+                continue
+
+            items.append(
+                {
+                    "id": row["id"],
+                    "title": row["title"],
+                    "updated_at": int(row["updated_at"] * 1000),
+                    "turns": row["turns"],
+                    "pinned": bool(row["pinned"]),
+                    "snippet": snippets.get(row["id"]),
+                }
+            )
+
+        return items
+
+    def _search(self, conn: sqlite3.Connection, needle: str) -> dict:
+
+        """{id da conversa: excerto da primeira mensagem que corresponde}"""
+
+        found = {}
+
+        # Os resultados das ferramentas ficam de fora: não se veem no ecrã
+        rows = conn.execute(
+            "SELECT conversation_id, payload FROM messages "
+            "WHERE role IN ('user', 'assistant') ORDER BY id"
+        )
+
+        for row in rows:
+
+            if row["conversation_id"] in found:
+                continue
+
+            try:
+                payload = json.loads(row["payload"])
+            except json.JSONDecodeError:
+                continue
+
+            # O texto que acompanha chamadas a ferramentas não aparece
+            if not isinstance(payload, dict) or payload.get("tool_calls"):
+                continue
+
+            snippet = _snippet(str(payload.get("content") or ""), needle)
+
+            if snippet:
+                found[row["conversation_id"]] = snippet
+
+        return found
+
+    # =====================================================
+    # ALTERAR
+    # =====================================================
+
+    def update(
+        self,
+        conversation_id: str,
+        title: str | None = None,
+        pinned: bool | None = None,
+    ) -> dict | None:
+
+        """
+        Muda o nome e/ou fixa uma conversa. Não mexe em updated_at,
+        para não mudar a data nem a ordem. Devolve o estado final,
+        ou None se a conversa não existir.
+        """
+
+        with self._session() as conn:
+
+            if title is not None:
+
+                conn.execute(
+                    "UPDATE conversations SET title = ? WHERE id = ?",
+                    (make_title(title), conversation_id),
+                )
+
+            if pinned is not None:
+
+                conn.execute(
+                    "UPDATE conversations SET pinned = ? WHERE id = ?",
+                    (int(pinned), conversation_id),
+                )
+
+            row = conn.execute(
+                "SELECT title, pinned FROM conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
+
+        if row is None:
+            return None
+
+        return {"title": row["title"], "pinned": bool(row["pinned"])}
 
     def load(self, conversation_id: str):
 

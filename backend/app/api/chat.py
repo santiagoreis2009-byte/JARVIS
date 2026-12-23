@@ -4,7 +4,7 @@ import json
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from app.models.chat import ChatRequest
+from app.models.chat import ChatRequest, ConversationUpdate
 from app.brain.brain import Brain
 from app.memory.conversation_store import build_ui_messages
 from app.memory.reminder_store import ReminderStore
@@ -124,12 +124,43 @@ async def reset():
 # =========================================================
 
 @router.get("/conversations")
-async def list_conversations():
+async def list_conversations(q: str = ""):
 
     return {
         "active": brain.conversation_id,
-        "items": brain.store.summaries(),
+        "items": brain.store.summaries(q),
     }
+
+
+@router.patch("/conversations/{conversation_id}")
+async def update_conversation(
+    conversation_id: str,
+    changes: ConversationUpdate,
+):
+
+    """Muda o nome e/ou fixa uma conversa."""
+
+    if changes.title is not None and not changes.title.strip():
+
+        raise HTTPException(
+            status_code=422,
+            detail="O nome não pode ficar vazio."
+        )
+
+    updated = brain.store.update(
+        conversation_id,
+        title=changes.title,
+        pinned=changes.pinned,
+    )
+
+    if updated is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Conversa não encontrada."
+        )
+
+    return updated
 
 
 @router.post("/conversations/{conversation_id}/open")

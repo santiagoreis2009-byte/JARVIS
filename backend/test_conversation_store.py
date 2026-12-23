@@ -105,4 +105,55 @@ with tempfile.TemporaryDirectory() as folder:
 
     check("as mensagens foram apagadas com a conversa", orphans == 0)
 
+# Pesquisa, nome e conversas fixadas
+with tempfile.TemporaryDirectory() as folder:
+
+    path = Path(folder) / "old.db"
+
+    # Base no formato antigo, sem a coluna "pinned"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, "
+        "created_at REAL NOT NULL, updated_at REAL NOT NULL)"
+    )
+    conn.execute("INSERT INTO conversations VALUES ('velha', 'Antiga', 1, 1)")
+    conn.commit()
+    conn.close()
+
+    store = ConversationStore(path)
+
+    check("migração mantém a conversa", store.summaries()[0]["pinned"] is False)
+    check("abrir outra vez não falha", ConversationStore(path).summaries() != [])
+
+    cid = store.create("Receita de jantar")
+
+    store.append(cid, [
+        {"role": "user", "content": "Receita de jantar"},
+        {"role": "tool", "content": "segredo da ferramenta"},
+        {"role": "assistant", "content": "Faz um arroz de Feijão."},
+    ])
+
+    def ids(query):
+        return [item["id"] for item in store.summaries(query)]
+
+    check("pesquisa no título", ids("JANTAR") == [cid])
+    check("pesquisa no conteúdo sem acentos", ids("feijao") == [cid])
+    check("excerto com acentos", "Feijão" in store.summaries("feijao")[0]["snippet"])
+    check("ignora resultados de ferramentas", ids("segredo") == [])
+    check("% é texto normal", ids("%") == [])
+
+    before = store.summaries()[0]["updated_at"]
+
+    store.update(cid, title="  Ideias   para\nlogo ")
+
+    after = store.summaries()[0]
+
+    check("nome mudado", after["title"] == "Ideias para logo")
+    check("mudar o nome não muda a data", after["updated_at"] == before)
+
+    store.update("velha", pinned=True)
+
+    check("fixada vem primeiro", store.summaries()[0]["id"] == "velha")
+    check("inexistente devolve None", store.update("nada", pinned=True) is None)
+
 print("\nTodos os testes passaram.")

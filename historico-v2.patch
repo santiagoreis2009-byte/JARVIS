@@ -1,5 +1,5 @@
 diff --git a/backend/app/api/chat.py b/backend/app/api/chat.py
-index b3ff92f..57d1fb7 100644
+index 0dfa63c..6de25ad 100644
 --- a/backend/app/api/chat.py
 +++ b/backend/app/api/chat.py
 @@ -4,7 +4,7 @@ import json
@@ -10,8 +10,8 @@ index b3ff92f..57d1fb7 100644
 +from app.models.chat import ChatRequest, ConversationUpdate
  from app.brain.brain import Brain
  from app.memory.conversation_store import build_ui_messages
- from app.tools.system_tools import SystemTools
-@@ -89,14 +89,45 @@ async def reset():
+ from app.memory.reminder_store import ReminderStore
+@@ -124,14 +124,45 @@ async def reset():
  # =========================================================
  
  @router.get("/conversations")
@@ -60,7 +60,7 @@ index b3ff92f..57d1fb7 100644
  async def open_conversation(conversation_id: str):
  
 diff --git a/backend/app/memory/conversation_store.py b/backend/app/memory/conversation_store.py
-index 0b4b465..bb14838 100644
+index 6f7ec20..5738f1f 100644
 --- a/backend/app/memory/conversation_store.py
 +++ b/backend/app/memory/conversation_store.py
 @@ -1,6 +1,7 @@
@@ -162,7 +162,7 @@ index 0b4b465..bb14838 100644
      @contextmanager
      def _session(self) -> Iterator[sqlite3.Connection]:
  
-@@ -147,30 +209,130 @@ class ConversationStore:
+@@ -168,30 +230,130 @@ class ConversationStore:
      # LER
      # =====================================================
  
@@ -307,16 +307,16 @@ index 0b4b465..bb14838 100644
      def load(self, conversation_id: str):
  
 diff --git a/backend/app/models/chat.py b/backend/app/models/chat.py
-index e424f34..8fa9ea0 100644
+index dd64711..8efce21 100644
 --- a/backend/app/models/chat.py
 +++ b/backend/app/models/chat.py
-@@ -2,4 +2,9 @@ from pydantic import BaseModel
- 
- 
+@@ -4,4 +4,9 @@ from pydantic import BaseModel
  class ChatRequest(BaseModel):
--    message: str
+     message: str
+     # Pedir outra resposta à última pergunta
+-    regenerate: bool = False
 \ No newline at end of file
-+    message: str
++    regenerate: bool = False
 +
 +
 +class ConversationUpdate(BaseModel):
@@ -972,10 +972,10 @@ index 869e8f1..76c9b90 100644
  }
 \ No newline at end of file
 diff --git a/frontend/src/services/api.ts b/frontend/src/services/api.ts
-index 817a1b6..e0ab249 100644
+index fda0bcc..6a5df23 100644
 --- a/frontend/src/services/api.ts
 +++ b/frontend/src/services/api.ts
-@@ -131,6 +131,8 @@ type StoredSummary = {
+@@ -135,6 +135,8 @@ type StoredSummary = {
    title: string;
    updated_at: number;
    turns: number;
@@ -984,7 +984,7 @@ index 817a1b6..e0ab249 100644
  };
  
  // Transforma uma mensagem guardada no formato do ecrã
-@@ -157,11 +159,12 @@ function toMessage(stored: StoredMessage): Message {
+@@ -161,11 +163,12 @@ function toMessage(stored: StoredMessage): Message {
    };
  }
  
@@ -999,7 +999,7 @@ index 817a1b6..e0ab249 100644
  
    if (!response.ok) {
      throw new Error(`Erro do servidor (${response.status})`);
-@@ -179,6 +182,8 @@ export async function fetchConversations(): Promise<{
+@@ -183,6 +186,8 @@ export async function fetchConversations(): Promise<{
        title: item.title,
        updatedAt: item.updated_at,
        turns: item.turns,
@@ -1008,7 +1008,7 @@ index 817a1b6..e0ab249 100644
      })),
    };
  }
-@@ -204,6 +209,31 @@ export async function loadConversation(id: string): Promise<Message[]> {
+@@ -208,6 +213,31 @@ export async function loadConversation(id: string): Promise<Message[]> {
    return data.messages.map(toMessage);
  }
  
@@ -1041,10 +1041,10 @@ index 817a1b6..e0ab249 100644
  export async function deleteConversation(id: string): Promise<boolean> {
    const response = await fetch(
 diff --git a/frontend/src/types.ts b/frontend/src/types.ts
-index c785d43..86a8bfd 100644
+index c875e4f..e525395 100644
 --- a/frontend/src/types.ts
 +++ b/frontend/src/types.ts
-@@ -56,6 +56,9 @@ export type ConversationSummary = {
+@@ -66,6 +66,9 @@ export type ConversationSummary = {
    updatedAt: number;
    // Quantas perguntas foram feitas
    turns: number;

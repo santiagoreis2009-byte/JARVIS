@@ -135,6 +135,8 @@ type StoredSummary = {
   title: string;
   updated_at: number;
   turns: number;
+  pinned: boolean;
+  snippet: string | null;
 };
 
 // Transforma uma mensagem guardada no formato do ecrã
@@ -161,11 +163,12 @@ function toMessage(stored: StoredMessage): Message {
   };
 }
 
-export async function fetchConversations(): Promise<{
+export async function fetchConversations(query = ""): Promise<{
   active: string | null;
   items: ConversationSummary[];
 }> {
-  const response = await fetch(`${API_URL}/api/conversations`);
+  const params = query ? `?${new URLSearchParams({ q: query })}` : "";
+  const response = await fetch(`${API_URL}/api/conversations${params}`);
 
   if (!response.ok) {
     throw new Error(`Erro do servidor (${response.status})`);
@@ -183,6 +186,8 @@ export async function fetchConversations(): Promise<{
       title: item.title,
       updatedAt: item.updated_at,
       turns: item.turns,
+      pinned: item.pinned,
+      snippet: item.snippet,
     })),
   };
 }
@@ -206,6 +211,31 @@ export async function loadConversation(id: string): Promise<Message[]> {
   const data = (await response.json()) as { messages: StoredMessage[] };
 
   return data.messages.map(toMessage);
+}
+
+// Muda o nome e/ou fixa uma conversa. Devolve como ficou.
+export async function updateConversation(
+  id: string,
+  changes: { title?: string; pinned?: boolean },
+): Promise<{ title: string; pinned: boolean }> {
+  const response = await fetch(
+    `${API_URL}/api/conversations/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(changes),
+    },
+  );
+
+  if (response.status === 404) {
+    throw new Error("Essa conversa já não existe. Atualiza a lista.");
+  }
+
+  if (!response.ok) {
+    throw new Error(`Erro do servidor (${response.status})`);
+  }
+
+  return (await response.json()) as { title: string; pinned: boolean };
 }
 
 // Apaga uma conversa. Devolve true se era a conversa em curso.

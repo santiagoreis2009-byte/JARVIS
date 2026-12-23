@@ -66,6 +66,9 @@ export type ConversationSummary = {
   updatedAt: number;
   // Quantas perguntas foram feitas
   turns: number;
+  pinned: boolean;
+  // Excerto encontrado por uma pesquisa (null se não houver)
+  snippet: string | null;
 };
 
 // Estado do computador (GET /api/system)
