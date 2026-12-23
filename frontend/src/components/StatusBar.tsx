@@ -4,15 +4,17 @@ type StatusBarProps = {
   status: BackendStatus;
   llm: LlmStatus;
   isThinking: boolean;
+  activity: string;
 };
 
 function resolveStatus(
   status: BackendStatus,
   llm: LlmStatus,
   isThinking: boolean,
+  activity: string,
 ) {
   if (isThinking) {
-    return { className: "status-thinking", label: "A pensar..." };
+    return { className: "status-thinking", label: `${activity || "A pensar"}…` };
   }
 
   if (status === "offline") {
@@ -34,8 +36,13 @@ function resolveStatus(
   return { className: "status-online", label: "Online" };
 }
 
-function StatusBar({ status, llm, isThinking }: StatusBarProps) {
-  const { className, label } = resolveStatus(status, llm, isThinking);
+function StatusBar({ status, llm, isThinking, activity }: StatusBarProps) {
+  const { className, label } = resolveStatus(
+    status,
+    llm,
+    isThinking,
+    activity,
+  );
 
   return (
     <div className={`status-pill ${className}`} role="status">

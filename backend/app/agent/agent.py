@@ -3,6 +3,7 @@ import re
 import unicodedata
 import asyncio
 from collections.abc import AsyncIterator, Mapping
+from app.tools.permission import is_approval
 from app.knowledge.context import build_knowledge_block
 
 from app.memory.instructions import (
@@ -17,6 +18,13 @@ from app.memory.instructions import (
 
 # Linha que o chat junta à mensagem quando há um anexo
 _ATTACHMENT = re.compile(r"\[Ficheiro anexado: (.+)\]")
+
+# Máximo de anexos por mensagem (igual ao do ChatInput.tsx)
+MAX_ATTACHMENTS = 5
+
+# Texto total dos anexos enviado ao modelo, repartido entre eles
+# (o contexto é pequeno: ver NUM_CTX em llm/ollama.py)
+ATTACHMENT_CHARS = 9000
 
 # Ferramentas de perceção: demoram, por isso correm fora do ciclo principal
 PERCEPTION_TOOLS = {"screen_analyze"}
@@ -165,6 +173,10 @@ def _debug(title: str, content=None):
     print()
 
 
+# O utilizador pediu código (e não apenas um resultado)?
+_WANTS_CODE = re.compile(r"\b(codigo|script|programa|jogo|funcao)\b")
+
+
 def _plain_text(text: str) -> str:
 
     """Minúsculas e sem acentos, para comparar texto."""
@@ -234,12 +246,19 @@ class Agent:
         # Uma escrita à espera de confirmação? Só a mensagem seguinte
         # do utilizador a pode autorizar; o modelo não entra nisto.
         writer = self._pending_tool()
+        approved = None
 
         if writer is not None:
 
             pending = writer.take_pending()
 
-            if pending and _plain_text(message).strip(" .!") == "confirmo":
+            # Resolver um problema: basta um "sim", e o agente continua
+            if pending and pending.get("question"):
+
+                if is_approval(_plain_text(message)):
+                    approved = (writer, pending)
+
+            elif pending and _plain_text(message).strip(" .!") == "confirmo":
 
                 async for event in self._run_confirmed(writer, pending):
                     yield event
@@ -279,9 +298,51 @@ class Agent:
                 1 if instructions else 0,
                 {"role": "system", "content": knowledge}
             )
+
+            # Só se mostra o passo se houver mesmo notas relevantes
+            # (o bloco traz sempre as regras da memória)
+            if "\n### " in knowledge:
+
+                yield {
+                    "type": "tool_start",
+                    "name": "context",
+                    "arguments": {},
+                }
+
+                yield {
+                    "type": "tool_end",
+                    "name": "context",
+                    "ok": True,
+                    "result": "",
+                }
         # Anexos: o texto vai já para o modelo, sem depender de ele
         # se lembrar de chamar a ferramenta document
-        attachment = self._attachment_block(message, messages)
+        attached = self._has_attachment(message, messages)
+
+        if attached:
+
+            yield {
+                "type": "tool_start",
+                "name": "attachment",
+                "arguments": {},
+            }
+
+        # Noutra thread: ler um PDF grande demora, e assim o aviso
+        # chega ao ecrã antes de a leitura acabar
+        attachment = await asyncio.to_thread(
+            self._attachment_block,
+            message,
+            messages
+        )
+
+        if attached:
+
+            yield {
+                "type": "tool_end",
+                "name": "attachment",
+                "ok": "Erro ao executar a ferramenta" not in attachment,
+                "result": "",
+            }
 
         if attachment:
 
@@ -338,6 +399,64 @@ class Agent:
 
         # Resultados já obtidos neste pedido (nome + argumentos)
         executed: dict[str, str] = {}
+
+        # Último código corrido neste pedido: (linguagem, código)
+        ran_code: tuple[str, str] | None = None
+
+        if approved is not None:
+
+            tool, pending = approved
+            used_tool = True
+            arguments = pending["arguments"]
+            ran_code = self._code_of(tool.name, arguments) or ran_code
+
+            yield {
+                "type": "tool_start",
+                "name": tool.name,
+                "arguments": self._plain(arguments),
+            }
+
+            try:
+                result = await asyncio.to_thread(
+                    tool.run_confirmed,
+                    pending,
+                    "sempre" in _plain_text(message),
+                )
+                ok = True
+
+            except Exception as error:
+                result, ok = str(error), False
+
+            yield {
+                "type": "tool_end",
+                "name": tool.name,
+                "ok": self._succeeded(tool.name, arguments, result, ok),
+                "result": result,
+            }
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"function": {"name": tool.name, "arguments": arguments}}
+                    ],
+                }
+            )
+            messages.append(
+                {"role": "tool", "tool_name": tool.name, "content": result}
+            )
+
+            # Pode surgir um segundo problema: volta a perguntar
+            if getattr(tool, "pending", None) is not None:
+
+                yield {
+                    "type": "done",
+                    "response": tool.pending["question"],
+                    "options": tool.pending["options"],
+                    "trace": self._trace(messages, base, skip),
+                }
+                return
 
         for iteration in range(1, MAX_ITERATIONS + 1):
 
@@ -470,6 +589,9 @@ class Agent:
                     # Foi avisado e continua sem tentar apagar: se a
                     # resposta diz "feito", o utilizador tem de saber.
                     content = f"{content}{DELETE_NOT_DONE_NOTE}"
+
+                if not tool_calls and ran_code:
+                    content = self._with_code(content, ran_code, messages)
 
                 yield {
                     "type": "done",
@@ -655,6 +777,7 @@ class Agent:
                     )
 
                 executed[key] = result
+                ran_code = self._code_of(name, arguments) or ran_code
 
                 if name == "memory":
 
@@ -702,7 +825,7 @@ class Agent:
 
             if writer is not None:
 
-                preview = next(
+                preview = writer.pending.get("question") or next(
                     m["content"] for m in reversed(messages)
                     if m.get("tool_name") == writer.name
                     and "confirmo" in m["content"]
@@ -711,6 +834,7 @@ class Agent:
                 yield {
                     "type": "done",
                     "response": preview,
+                    "options": writer.pending.get("options", []),
                     "trace": self._trace(messages, base, skip),
                 }
                 return
@@ -737,6 +861,34 @@ class Agent:
     # =====================================================
     # AUXILIARES
     # =====================================================
+
+    @staticmethod
+    def _code_of(name, arguments) -> tuple[str, str] | None:
+
+        code = arguments.get("code") if name == "run_code" else None
+
+        if not isinstance(code, str) or not code.strip():
+            return None
+
+        return str(arguments.get("language") or "python"), code.strip()
+
+    @staticmethod
+    def _with_code(content: str, ran_code, messages: list) -> str:
+
+        """Quem pede código tem de o ver, mesmo que o modelo o omita."""
+
+        asked = [
+            _plain_text(m.get("content") or "")
+            for m in messages
+            if m.get("role") == "user"
+        ][-3:]
+
+        if "```" in content or not any(map(_WANTS_CODE.search, asked)):
+            return content
+
+        language, code = ran_code
+
+        return f"{content}\n\n```{language}\n{code}\n```"
 
     def _pending_tool(self):
 
@@ -770,6 +922,17 @@ class Agent:
 
         yield {"type": "done", "response": response, "trace": []}
 
+    @staticmethod
+    def _has_attachment(message: str, history: list) -> bool:
+
+        """Há algum ficheiro anexado nesta conversa?"""
+
+        return bool(_ATTACHMENT.search(message)) or any(
+            _ATTACHMENT.search(str(item.get("content") or ""))
+            for item in history
+            if item.get("role") == "user"
+        )
+
     def _attachment_block(self, message: str, history: list) -> str:
 
         """Texto do anexo mais recente desta conversa (ou vazio)."""
@@ -787,25 +950,61 @@ class Agent:
             if not names:
                 continue
 
+            # Sem repetidos, pela ordem em que foram anexados
+            names = list(dict.fromkeys(name.strip() for name in names))
+            ignored = names[MAX_ATTACHMENTS:]
+            names = names[:MAX_ATTACHMENTS]
+
+            share = ATTACHMENT_CHARS // len(names)
             blocks = []
 
-            for name in names[-2:]:
+            for name in names:
 
                 result, ok = self._execute_tool(
                     "document",
-                    {"action": "read", "name": name.strip()}
+                    {"action": "read", "name": name}
                 )
+
+                if ok:
+                    result = self._shorten_attachment(result, share)
 
                 blocks.append(result)
 
+            notice = ""
+
+            if ignored:
+
+                notice = (
+                    f"Só podes analisar {MAX_ATTACHMENTS} anexos por "
+                    "mensagem. Começa a resposta por avisar que estes "
+                    f"ficheiros NÃO foram lidos: {', '.join(ignored)}.\n\n"
+                )
+
             return (
                 "O utilizador anexou ficheiros. O conteúdo está abaixo: "
-                "responde com base nele e nunca digas que não tens acesso. "
-                "Se houver mais partes, lê-as com a ferramenta document.\n\n"
+                "responde com base em todos e nunca digas que não tens "
+                "acesso. Se houver mais partes ou texto cortado, lê com a "
+                "ferramenta document.\n\n"
+                + notice
                 + "\n\n".join(blocks)
             )
 
         return ""
+
+    @staticmethod
+    def _shorten_attachment(result: str, limit: int) -> str:
+
+        """Corta o texto de um anexo, mantendo o cabeçalho."""
+
+        header, separator, text = result.partition("\n\n")
+
+        if len(text) <= limit:
+            return result
+
+        return (
+            header + separator + text[:limit]
+            + "\n[...texto cortado: lê a parte 1 com a ferramenta document]"
+        )
 
     def _memories(self) -> list:
 

@@ -25,7 +25,11 @@ export type Message = {
   // Quanto tempo demorou a resposta
   durationMs?: number;
   steps?: Step[];
+  // Respostas propostas quando o JARVIS pede autorização
+  choices?: Choice[];
 };
+
+export type Choice = { label: string; reply: string };
 
 export type BackendStatus = "checking" | "online" | "offline";
 
@@ -49,7 +53,7 @@ export type OrbState =
   | "offline";
 
 // Vista principal da aplicação
-export type View = "chat" | "memory" | "history" | "knowledge";
+export type View = "chat" | "memory" | "history" | "knowledge" | "settings";
 
 // Uma memória guardada (SQLite)
 export type MemoryItem = {
@@ -145,5 +149,5 @@ export type ChatEvent =
   | { type: "reset" }
   | { type: "tool_start"; name: string; arguments: Record<string, unknown> }
   | { type: "tool_end"; name: string; ok: boolean; result: string }
-  | { type: "done"; response: string }
+  | { type: "done"; response: string; options?: Choice[] }
   | { type: "error"; message: string };

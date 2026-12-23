@@ -42,6 +42,7 @@ export async function streamMessage(
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
   regenerate = false,
+  requestId?: string,
 ): Promise<void> {
   const response = await fetch(`${API_URL}/api/chat/stream`, {
     method: "POST",
@@ -51,6 +52,7 @@ export async function streamMessage(
     body: JSON.stringify({
       message,
       regenerate,
+      request_id: requestId,
     }),
     signal,
   });
@@ -96,6 +98,28 @@ export async function streamMessage(
   }
 }
 
+// Guarda o texto parcial antes de desligar o streaming.
+// false: a resposta já não estava em curso.
+export async function stopMessage(
+  requestId: string,
+  text: string,
+): Promise<boolean> {
+  const response = await fetch(`${API_URL}/api/chat/stop`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ request_id: requestId, text }),
+    signal: AbortSignal.timeout(2000),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Erro do servidor (${response.status})`);
+  }
+
+  return (await response.json()).applied;
+}
+
 // ---------------------------------------------------------
 // Conversa
 // ---------------------------------------------------------
@@ -128,6 +152,7 @@ type StoredMessage = {
   text: string;
   time: number;
   steps?: StoredStep[];
+  stopped?: boolean;
 };
 
 type StoredSummary = {
@@ -159,6 +184,7 @@ function toMessage(stored: StoredMessage): Message {
     sender: stored.sender,
     text: stored.text,
     time: stored.time,
+    stopped: stored.stopped,
     steps,
   };
 }

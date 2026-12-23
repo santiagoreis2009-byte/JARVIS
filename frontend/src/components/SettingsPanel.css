@@ -1,0 +1,40 @@
+.settings-group {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 8px 16px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.settings-group legend {
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  font-size: 14px;
+  color-scheme: dark;
+}
+
+.settings-row select {
+  max-width: 55%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #08101c;
+  color: var(--text);
+}
+
+/* Espaço para a voz flutuante não tapar as últimas opções */
+.memory-body:has(.settings-group) {
+  padding-bottom: 150px;
+}

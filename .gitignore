@@ -16,3 +16,4 @@ backend/sandbox_projects/*
 backend/documents/*
 !backend/documents/LEIA-ME.md
 backend/apps.json
+backend/model.txt

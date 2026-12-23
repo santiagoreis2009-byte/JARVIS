@@ -4,8 +4,8 @@ import json
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from app.models.chat import ChatRequest, ConversationUpdate
-from app.brain.brain import Brain
+from app.models.chat import ChatRequest, ConversationUpdate, StopRequest
+from app.brain.brain import Brain, TaskError
 from app.memory.conversation_store import build_ui_messages
 from app.memory.reminder_store import ReminderStore
 from app.tools.implementations.reminder_tool import TASK_PREFIX
@@ -14,6 +14,12 @@ from app.tools.system_tools import SystemTools
 router = APIRouter()
 
 brain = Brain()
+
+# Tentativas automáticas, só quando nenhuma ferramenta chegou a correr
+MAX_ATTEMPTS = 3
+RETRY_DELAY_SECONDS = 60
+
+ReminderStore().recover_interrupted()
 
 
 def _sse(event: dict) -> str:
@@ -51,6 +57,7 @@ async def chat_stream(request: ChatRequest):
             async for event in brain.process_stream(
                 request.message,
                 request.regenerate,
+                request.request_id,
             ):
 
                 yield _sse(event)
@@ -76,6 +83,14 @@ async def chat_stream(request: ChatRequest):
     )
 
 
+@router.post("/chat/stop")
+async def stop_chat(request: StopRequest):
+
+    """Guarda no histórico o texto parcial que o utilizador está a ver."""
+
+    return {"applied": brain.stop(request.request_id, request.text)}
+
+
 @router.post("/reminders/{reminder_id}/run")
 async def run_task(reminder_id: int):
 
@@ -92,18 +107,27 @@ async def run_task(reminder_id: int):
         None,
     )
 
-    # Fecha-se antes de executar, para nunca correr duas vezes
-    if task is None or not store.done(reminder_id):
+    if task is None or not store.claim(reminder_id):
         raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
 
     command = task["text"].removeprefix(TASK_PREFIX)
 
     try:
-        result = await brain.run_task(command)
-    except Exception as error:
-        result = f"Não consegui executar: {error}"
+        result, ok = await brain.run_task(command)
+        status = "done" if ok else "failed"
 
-    return {"command": command, "result": result}
+    except TaskError as error:
+        result = f"Não consegui executar: {error}"
+        status = "failed"
+
+        # Sem ferramentas executadas, repetir não duplica ações
+        if not error.acted and task["attempts"] + 1 < MAX_ATTEMPTS:
+            store.retry_later(reminder_id, result, RETRY_DELAY_SECONDS)
+            return {"command": command, "result": result, "status": "pending"}
+
+    store.finish(reminder_id, status, result)
+
+    return {"command": command, "result": result, "status": status}
 
 
 @router.post("/reset")

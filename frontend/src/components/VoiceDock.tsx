@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRecorder } from "../hooks/useRecorder";
 import { useSpeaker, useVoices } from "../hooks/useSpeaker";
 import { useVoiceFx } from "../hooks/useVoiceFx";
+import { updateSettings, useSettings } from "../settings";
 import {
   fetchTtsStatus,
   fetchVoiceStatus,
@@ -11,7 +12,6 @@ import type { TtsStatus, VoiceStatus } from "../services/voice";
 import type { Message } from "../types";
 import type { VoiceActivity } from "../voice/activity";
 import {
-  DEFAULT_RATE,
   isNaturalVoice,
   isSpeechSupported,
   pickVoice,
@@ -28,9 +28,7 @@ type VoiceDockProps = {
   onActivity?: (activity: VoiceActivity) => void;
 };
 
-const SPEAK_KEY = "jarvis.voice.speak";
 const VOICE_KEY = "jarvis.voice.uri";
-const RATE_KEY = "jarvis.voice.rate";
 
 const MIN_RATE = 0.7;
 const MAX_RATE = 1.5;
@@ -53,14 +51,6 @@ function writeStored(key: string, value: string) {
   }
 }
 
-function readRate(): number {
-  const saved = parseFloat(readStored(RATE_KEY) ?? "");
-
-  if (!Number.isFinite(saved)) return DEFAULT_RATE;
-
-  return Math.min(MAX_RATE, Math.max(MIN_RATE, saved));
-}
-
 // pt-PT primeiro, depois as vozes naturais
 function voiceRank(voice: SpeechSynthesisVoice): number {
   const lang = voice.lang.toLowerCase().replace("_", "-");
@@ -74,13 +64,10 @@ function VoiceDock({
   onSend,
   onActivity,
 }: VoiceDockProps) {
-  const [speakOn, setSpeakOn] = useState(
-    () => readStored(SPEAK_KEY) !== "off",
-  );
+  const { speak: speakOn, rate } = useSettings();
   const [voiceURI, setVoiceURI] = useState(
     () => readStored(VOICE_KEY) ?? "",
   );
-  const [rate, setRate] = useState(readRate);
   const [open, setOpen] = useState(false);
   const [backend, setBackend] = useState<VoiceStatus | null>(null);
   const [tts, setTts] = useState<TtsStatus | null>(null);
@@ -101,6 +88,13 @@ function VoiceDock({
   }, []);
 
   const speaker = useSpeaker(messages, speakOn, voiceURI, rate, wasSpoken);
+
+  // Desligar nas Definições também cala o que está a ser dito
+  const stopCurrent = speaker.stop;
+
+  useEffect(() => {
+    if (!speakOn) stopCurrent();
+  }, [speakOn, stopCurrent]);
 
   // Vê se o reconhecimento de voz está pronto. Enquanto não estiver
   // (backend ainda a arrancar, modelo a carregar), volta a perguntar.
@@ -230,19 +224,11 @@ function VoiceDock({
   }
 
   function chooseRate(value: number) {
-    setRate(value);
-    writeStored(RATE_KEY, String(value));
+    updateSettings({ rate: value });
   }
 
   function toggleSpeak() {
-    const next = !speakOn;
-
-    setSpeakOn(next);
-    writeStored(SPEAK_KEY, next ? "on" : "off");
-
-    if (!next) {
-      speaker.stop();
-    }
+    updateSettings({ speak: !speakOn });
   }
 
   const micDisabled =

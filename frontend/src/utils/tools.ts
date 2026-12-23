@@ -71,12 +71,47 @@ function describeMemory(args: Record<string, unknown>): ToolDescription {
   }
 }
 
+// Passos que só consultam: não impedem o botão "Repetir".
+// Igual a READ_ONLY_TOOLS em backend/app/brain/brain.py
+// ("context" e "attachment" são passos automáticos, só do ecrã)
+export const REPEATABLE_STEPS = [
+  "context",
+  "attachment",
+  "calculator",
+  "time",
+  "system_info",
+  "weather",
+  "web_search",
+  "library_docs",
+  "document",
+  "screen_analyze",
+];
+
 // Texto amigável (em português) para cada ferramenta
 export function describeTool(
   name: string,
   args: Record<string, unknown>,
 ): ToolDescription {
   switch (name) {
+    case "context":
+      return {
+        runningLabel: "A consultar a memória",
+        doneLabel: "Memória consultada",
+      };
+
+    case "attachment":
+      return {
+        runningLabel: "A analisar o documento",
+        doneLabel: "Documento analisado",
+        detail: text(args.name),
+      };
+
+    case "screen_analyze":
+      return {
+        runningLabel: "A analisar o ecrã",
+        doneLabel: "Ecrã analisado",
+      };
+
     case "calculator":
       return {
         runningLabel: "A calcular",

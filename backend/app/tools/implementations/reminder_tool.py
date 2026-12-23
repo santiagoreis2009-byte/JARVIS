@@ -87,6 +87,8 @@ class ReminderTool(BaseTool):
 
             return "\n".join(
                 f"{item['id']}. {item['text']} ({_when(item['due_at'])})"
+                + {"running": " [em execução]", "done": " [concluída]",
+                   "failed": " [falhada]"}.get(item["status"], "")
                 for item in items
             )
 
@@ -180,6 +182,9 @@ class ReminderTool(BaseTool):
             raise ReminderError(
                 "Não sei qual cancelar. Usa a ação list e indica o número."
             )
+
+        if matches[0]["status"] == "running":
+            raise ReminderError("Essa tarefa já está a ser executada.")
 
         self.store.done(matches[0]["id"])
 

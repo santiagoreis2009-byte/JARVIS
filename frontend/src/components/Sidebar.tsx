@@ -177,7 +177,10 @@ function Sidebar({
         {showWidgets ? "Ocultar widgets" : "Mostrar widgets"}
       </button>
 
-      <button className="side-item" disabled title="Ainda não disponível">
+      <button
+        className={`side-item${view === "settings" ? " active" : ""}`}
+        onClick={() => onViewChange("settings")}
+      >
         <Icon>
           <path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0" />
           <circle cx="15" cy="6" r="2" />
@@ -185,7 +188,6 @@ function Sidebar({
           <circle cx="17" cy="18" r="2" />
         </Icon>
         Definições
-        <span className="side-soon">breve</span>
       </button>
     </aside>
   );

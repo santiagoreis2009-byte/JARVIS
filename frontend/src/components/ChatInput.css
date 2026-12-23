@@ -1,0 +1,119 @@
+/* =========================================================
+   CAMPO DE ESCRITA
+   (".composer" à frente para ganhar às regras antigas)
+   ========================================================= */
+
+.composer .composer-box {
+  display: block;
+  padding: 8px;
+  border-radius: 18px;
+  cursor: text;
+}
+
+.composer .composer-box.dragging {
+  border-style: dashed;
+  border-color: var(--accent);
+  background: rgba(0, 229, 255, 0.08);
+}
+
+.composer-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 2px 8px;
+}
+
+.composer .composer-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--accent-dim);
+  color: var(--text);
+}
+
+.composer-file span:first-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.composer .composer-file:hover {
+  border-color: var(--accent);
+}
+
+.composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.composer textarea.composer-input {
+  padding: 9px 6px;
+  font-family: inherit;
+  font-size: 15px;
+}
+
+.composer-button {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background 0.25s,
+    color 0.25s,
+    border-color 0.25s,
+    transform 0.15s;
+}
+
+.composer-button:hover:not(:disabled) {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.composer-button:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.composer-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.composer-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.composer-button.ready,
+.composer-button.ready:hover:not(:disabled) {
+  background: var(--grad);
+  color: #03121f;
+}
+
+.composer-button.stop {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.composer .composer-hint {
+  min-height: 1.4em;
+  letter-spacing: 0.08em;
+  text-transform: none;
+  opacity: 0.7;
+}
+
+.composer .composer-hint.error {
+  color: #ff8a8a;
+  opacity: 1;
+}

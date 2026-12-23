@@ -46,8 +46,9 @@ def test_install_disabled_and_bad_names():
     off = SandboxTool(runner=FakeDocker(), allow_install=False)
     on = SandboxTool(runner=FakeDocker(), allow_install=True)
 
-    with pytest.raises(SandboxError):
-        off.execute({"code": "x", "packages": ["requests"]})
+    # Desligado: já não falha, pede autorização
+    assert "Posso avançar" in off.execute({"code": "x", "packages": ["numpy"]})
+    assert off.pending is not None
 
     for bad in ("--index-url=x", "../pasta", "git+https://x"):
         with pytest.raises(SandboxError):

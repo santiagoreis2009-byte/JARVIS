@@ -1,6 +1,7 @@
 import asyncio
 import re
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 from ollama import AsyncClient, ResponseError
@@ -16,7 +17,15 @@ from app.llm.base import BaseLLM, LLMError
 # Variante "instruct": não raciocina, por isso não deixa o
 # raciocínio vazar para a resposta. Se quiseres voltar ao modelo
 # anterior, troca por "qwen3:4b".
-MODEL = "qwen3:4b-instruct"
+DEFAULT_MODEL = "qwen3:4b-instruct"
+
+# O modelo escolhido nas Definições fica neste ficheiro
+MODEL_FILE = Path(__file__).resolve().parents[2] / "model.txt"
+
+try:
+    MODEL = MODEL_FILE.read_text(encoding="utf-8").strip() or DEFAULT_MODEL
+except OSError:
+    MODEL = DEFAULT_MODEL
 
 # Tamanho do contexto. Tem de chegar para: system prompt + schemas
 # das ferramentas + instruções permanentes + conversa + resposta.
@@ -42,7 +51,25 @@ OPTIONS = {
 
 # Só os modelos que raciocinam precisam de think=False.
 # Os "instruct" não raciocinam e podem rejeitar o parâmetro.
-EXTRA = {} if "instruct" in MODEL else {"think": False}
+def _extra(model: str) -> dict:
+
+    thinks = model.startswith(("qwen3", "deepseek-r1"))
+
+    return {"think": False} if thinks and "instruct" not in model else {}
+
+
+EXTRA = _extra(MODEL)
+
+
+def set_model(model: str) -> None:
+
+    """Muda o modelo sem reiniciar o backend."""
+
+    global MODEL, EXTRA
+
+    MODEL_FILE.write_text(model, encoding="utf-8")
+
+    MODEL, EXTRA = model, _extra(model)
 
 
 def _clean(text: str) -> str:
@@ -132,7 +159,10 @@ class OllamaLLM(BaseLLM):
             host="http://127.0.0.1:11434"
         )
 
-        self.model = MODEL
+
+    @property
+    def model(self) -> str:
+        return MODEL
 
     def _build_messages(self, messages: list) -> list:
 

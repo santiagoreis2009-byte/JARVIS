@@ -22,6 +22,25 @@ class ReminderStore:
                 "done INTEGER NOT NULL DEFAULT 0)"
             )
 
+            # "done" = fechado (já não aparece). "status" é o estado das
+            # tarefas: pending, running, done ou failed.
+            columns = {
+                row["name"]
+                for row in db.execute("PRAGMA table_info(reminders)")
+            }
+
+            if "status" not in columns:
+                db.execute(
+                    "ALTER TABLE reminders ADD COLUMN "
+                    "status TEXT NOT NULL DEFAULT 'pending'"
+                )
+                db.execute("ALTER TABLE reminders ADD COLUMN result TEXT")
+                db.execute(
+                    "ALTER TABLE reminders ADD COLUMN "
+                    "attempts INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execute("UPDATE reminders SET status = 'done' WHERE done = 1")
+
     # Uma ligação por operação: é usada em threads diferentes
     @contextmanager
     def _connect(self):
@@ -44,7 +63,8 @@ class ReminderStore:
     def pending(self) -> list[dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT id, text, due_at FROM reminders "
+                "SELECT id, text, due_at, status, result, attempts "
+                "FROM reminders "
                 "WHERE done = 0 ORDER BY due_at"
             ).fetchall()
 
@@ -61,3 +81,51 @@ class ReminderStore:
                 "UPDATE reminders SET done = 1 WHERE id = ? AND done = 0",
                 (reminder_id,),
             ).rowcount == 1
+
+    def claim(self, reminder_id: int) -> bool:
+        """Reserva uma tarefa pendente, para nunca correr duas vezes."""
+        with self._connect() as db:
+            return db.execute(
+                "UPDATE reminders SET status = 'running', "
+                "attempts = attempts + 1 "
+                "WHERE id = ? AND done = 0 AND status = 'pending' "
+                "AND due_at <= ?",
+                (reminder_id, time.time()),
+            ).rowcount == 1
+
+    def finish(self, reminder_id: int, status: str, result: str) -> None:
+        with self._connect() as db:
+            db.execute(
+                "UPDATE reminders SET status = ?, result = ? WHERE id = ?",
+                (status, result, reminder_id),
+            )
+
+    def retry_later(self, reminder_id: int, result: str, delay: float) -> None:
+        with self._connect() as db:
+            db.execute(
+                "UPDATE reminders SET status = 'pending', result = ?, "
+                "due_at = ? WHERE id = ?",
+                (result, time.time() + delay, reminder_id),
+            )
+
+    def retry(self, reminder_id: int) -> bool:
+        """Nova tentativa pedida pelo utilizador."""
+        with self._connect() as db:
+            return db.execute(
+                "UPDATE reminders SET status = 'pending', result = NULL, "
+                "attempts = 0, due_at = ? "
+                "WHERE id = ? AND done = 0 AND status = 'failed'",
+                (time.time(), reminder_id),
+            ).rowcount == 1
+
+    def recover_interrupted(self) -> None:
+        """Ao arrancar: o que ficou a meio não se sabe se foi feito."""
+        with self._connect() as db:
+            db.execute(
+                "UPDATE reminders SET status = 'failed', result = ? "
+                "WHERE done = 0 AND status = 'running'",
+                (
+                    "O JARVIS fechou a meio da execução. "
+                    "Parte pode já ter sido feita.",
+                ),
+            )
