@@ -491,6 +491,10 @@ def build_ui_messages(conversation_id: str, rows: list) -> list[dict]:
             else:
 
                 current["text"] = content
+
+                if message.get("stopped"):
+                    current["stopped"] = True
+
                 current["time"] = time_ms
                 current = None
 

@@ -1,4 +1,5 @@
 import asyncio
+import uuid
 from collections.abc import AsyncIterator
 
 from app.agent.agent import Agent
@@ -10,6 +11,18 @@ from app.models.response import ChatResponse
 
 from app.llm.manager import LLMManager
 from app.llm.ollama import OllamaLLM
+
+
+STOPPED_NOTE = "(Resposta interrompida)"
+
+
+class TaskError(Exception):
+
+    """Uma tarefa falhou. "acted": já tinha começado alguma ferramenta."""
+
+    def __init__(self, message: str, acted: bool):
+        super().__init__(message)
+        self.acted = acted
 
 
 class _TaskMemory:
@@ -45,6 +58,9 @@ class Brain:
 
         # Conversa em curso (None até à primeira mensagem)
         self.conversation_id = None
+
+        # Respostas em curso: id -> função que as guarda como interrompidas
+        self._active = {}
 
         # =====================================================
         # TOOLS
@@ -124,9 +140,25 @@ class Brain:
                 f"{error}"
             )
 
-    async def run_task(self, command: str) -> str:
+    def stop(self, request_id: str, text: str) -> bool:
 
-        """Executa uma tarefa agendada sem mexer na conversa."""
+        """Interrompe uma resposta. False se já não estava em curso."""
+
+        close = self._active.pop(request_id, None)
+
+        if close is None:
+            return False
+
+        close(text)
+
+        return True
+
+    async def run_task(self, command: str) -> tuple[str, bool]:
+
+        """
+        Executa uma tarefa agendada sem mexer na conversa.
+        Devolve (resposta, correu_bem).
+        """
 
         agent = Agent(
             self.tool_manager,
@@ -134,7 +166,29 @@ class Brain:
             _TaskMemory(self.memory, command)
         )
 
-        return await agent.run(command)
+        response = ""
+        acted = False
+        ok = True
+
+        try:
+
+            async for event in agent.run_stream(command):
+
+                if event["type"] == "tool_start":
+                    acted = True
+
+                elif event["type"] == "tool_end":
+                    # Conta a última: o modelo pode recuperar de um erro
+                    ok = event["ok"]
+
+                elif event["type"] == "done":
+                    response = event["response"]
+
+        except Exception as error:
+
+            raise TaskError(str(error), acted) from error
+
+        return response, ok
 
     def _drop_last_turn(self, message: str) -> bool:
 
@@ -193,7 +247,8 @@ class Brain:
     async def process_stream(
         self,
         message: str,
-        regenerate: bool = False
+        regenerate: bool = False,
+        request_id: str | None = None
     ) -> AsyncIterator[dict]:
 
         if regenerate and not self._drop_last_turn(message):
@@ -230,17 +285,91 @@ class Brain:
 
         self._persist(conversation_id, [user_message])
 
-        # Ferramentas já executadas, caso a resposta seja interrompida
-        used: list[str] = []
+        request_id = request_id or uuid.uuid4().hex
+
+        # O que já foi feito, caso a resposta seja interrompida
+        partial = ""
+        steps: list[dict] = []
+        running = None
+
+        def close(shown: str | None) -> None:
+
+            """Guarda a resposta interrompida tal como aparece no ecrã."""
+
+            text = partial if shown is None else shown
+            trace = list(steps)
+
+            if running:
+
+                trace.append({
+                    "role": "tool",
+                    "tool_name": running,
+                    "content": (
+                        f"Erro ao executar a ferramenta '{running}': "
+                        "interrompida, resultado desconhecido."
+                    ),
+                })
+
+            final = {
+                "role": "assistant",
+                "content": (
+                    f"{text}\n\n{STOPPED_NOTE}" if text else STOPPED_NOTE
+                ),
+                "stopped": True,
+            }
+
+            if self.conversation_id == conversation_id:
+
+                for item in [*trace, final]:
+
+                    self.memory.add_message(item)
+
+            self._persist(conversation_id, [*trace, final])
+
+        self._active[request_id] = close
 
         try:
 
             async for event in self.agent.run_stream(message):
 
-                if event["type"] == "tool_end":
-                    used.append(event["name"])
+                # Parada entretanto: já está guardada
+                if request_id not in self._active:
+                    return
 
-                if event["type"] == "done":
+                if event["type"] == "token":
+                    partial += event["text"]
+
+                elif event["type"] == "reset":
+                    partial = ""
+
+                elif event["type"] == "tool_start":
+
+                    running = event["name"]
+
+                    steps.append({
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": running,
+                                "arguments": event["arguments"],
+                            }
+                        }],
+                    })
+
+                elif event["type"] == "tool_end":
+
+                    running = None
+
+                    steps.append({
+                        "role": "tool",
+                        "tool_name": event["name"],
+                        "content": event["result"],
+                    })
+
+                elif event["type"] == "done":
+
+                    self._active.pop(request_id, None)
 
                     # O histórico guarda o que o JARVIS fez (ferramentas
                     # usadas e resultados) e só depois a resposta final.
@@ -267,18 +396,14 @@ class Brain:
 
         except (asyncio.CancelledError, GeneratorExit):
 
-            # O utilizador carregou em "parar": fica registado, para a
-            # pergunta não ficar sem resposta no histórico
-            note = "(Resposta interrompida pelo utilizador.)"
+            # Ligação fechada sem passar por stop() (ex.: fechar a janela)
+            pending = self._active.pop(request_id, None)
 
-            if used:
-                note += " Já tinha usado: " + ", ".join(used) + "."
-
-            final = {"role": "assistant", "content": note}
-
-            if self.conversation_id == conversation_id:
-                self.memory.add_message(final)
-
-            self._persist(conversation_id, [final])
+            if pending:
+                pending(None)
 
             raise
+
+        finally:
+
+            self._active.pop(request_id, None)

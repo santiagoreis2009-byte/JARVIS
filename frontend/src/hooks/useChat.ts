@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { resetConversation, streamMessage } from "../services/api";
+import { resetConversation, stopMessage, streamMessage } from "../services/api";
 import { describeFailure } from "../utils/errors";
 import { describeTool } from "../utils/tools";
 import type { ChatEvent, Message, Step } from "../types";
@@ -32,9 +32,9 @@ export function useChat() {
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Permite interromper a resposta em curso
-  const controller = useRef<AbortController | null>(null);
+  const stopCurrent = useRef<(() => void) | null>(null);
 
-  const stop = useCallback(() => controller.current?.abort(), []);
+  const stop = useCallback(() => stopCurrent.current?.(), []);
 
   useEffect(() => {
     return () => {
@@ -70,7 +70,6 @@ export function useChat() {
       const replyId = newId();
       const started = Date.now();
       const abort = new AbortController();
-      controller.current = abort;
 
       // A mensagem do JARVIS aparece logo, vazia, e vai sendo preenchida
       // Ao repetir, a resposta antiga sai e a pergunta fica
@@ -99,7 +98,13 @@ export function useChat() {
       setIsLoading(true);
       setPhase("thinking");
 
-      const state = { finished: false };
+      const state = {
+        finished: false,
+        stopping: false,
+        received: false,
+        // O texto que está no ecrã
+        shown: "",
+      };
 
       const patch = (change: (message: Message) => Message) => {
         setMessages((prev) =>
@@ -125,6 +130,16 @@ export function useChat() {
       };
 
       const handle = (event: ChatEvent) => {
+        state.received = true;
+
+        // Depois de "parar", o texto no ecrã já não muda
+        if (state.stopping && (event.type === "token" || event.type === "reset")) {
+          return;
+        }
+
+        if (event.type === "token") state.shown += event.text;
+        if (event.type === "reset") state.shown = "";
+
         switch (event.type) {
           case "status":
             setPhase("thinking");
@@ -209,25 +224,50 @@ export function useChat() {
         }
       };
 
+      // O mesmo formato que o backend guarda
+      const markStopped = () => {
+        patch((message) => ({
+          ...message,
+          text: message.text
+            ? `${message.text}\n\n(Resposta interrompida)`
+            : "(Resposta interrompida)",
+          pending: false,
+          stopped: true,
+          steps: settle(message.steps),
+          durationMs: Date.now() - started,
+        }));
+        setPhase("idle");
+      };
+
+      // Primeiro o backend guarda o texto parcial, só depois se desliga
+      stopCurrent.current = async () => {
+        if (state.stopping || state.finished) return;
+        state.stopping = true;
+
+        let applied: boolean | null = null;
+
+        try {
+          applied = await stopMessage(replyId, state.shown);
+        } catch {
+          // Sem backend: desliga na mesma
+        }
+
+        // O backend já tinha terminado: deixa chegar a resposta completa
+        if (applied === false && state.received) return;
+
+        abort.abort();
+      };
+
       try {
-        await streamMessage(clean, handle, abort.signal, regenerate);
+        await streamMessage(clean, handle, abort.signal, regenerate, replyId);
 
         if (!state.finished) {
-          fail("A ligação com o backend foi interrompida.");
+          if (state.stopping) markStopped();
+          else fail("A ligação com o backend foi interrompida.");
         }
       } catch (error) {
-        if (abort.signal.aborted) {
-          patch((message) => ({
-            ...message,
-            text: message.text
-              ? `${message.text}\n\n(Resposta interrompida)`
-              : "(Resposta interrompida)",
-            pending: false,
-            stopped: true,
-            steps: settle(message.steps),
-            durationMs: Date.now() - started,
-          }));
-          setPhase("idle");
+        if (state.stopping) {
+          markStopped();
         } else {
           fail(describeFailure(error));
         }

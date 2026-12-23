@@ -7,23 +7,18 @@ type Reminder = {
   id: number;
   text: string;
   due_at: number;
+  status: "pending" | "running" | "done" | "failed";
+  result: string | null;
 };
 
 const CHECK_EVERY_MS = 5_000;
 const TASK_PREFIX = "Tarefa: ";
 
-
-type TaskResult = {
-  id: number;
-  command: string;
-  result: string;
-};
-
 // Pergunta ao backend, de tempos a tempos, se há lembretes na hora
 export default function ReminderAlerts() {
   const [items, setItems] = useState<Reminder[]>([]);
   const notified = useRef(new Set<number>());
-  const [results, setResults] = useState<TaskResult[]>([]);
+  const [finished, setFinished] = useState<Reminder[]>([]);
   const running = useRef(false);
 
   // Executa em segundo plano: nada aparece no chat
@@ -32,14 +27,8 @@ export default function ReminderAlerts() {
     running.current = true;
 
     try {
-      const response = await fetch(`${API_URL}/api/reminders/${id}/run`, {
-        method: "POST",
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setResults((current) => [...current, { id, ...data }]);
-      }
+      // O resultado fica guardado no backend e chega na próxima volta
+      await fetch(`${API_URL}/api/reminders/${id}/run`, { method: "POST" });
     } catch {
       // Backend desligado: tenta outra vez na próxima volta
     } finally {
@@ -63,8 +52,14 @@ export default function ReminderAlerts() {
 
         const all: Reminder[] = await response.json();
         const due = all.filter((item) => !item.text.startsWith(TASK_PREFIX));
-        const task = all.find((item) => item.text.startsWith(TASK_PREFIX));
+        const tasks = all.filter((item) => item.text.startsWith(TASK_PREFIX));
+        const task = tasks.find((item) => item.status === "pending");
         setItems(due);
+        setFinished(
+          tasks.filter(
+            (item) => item.status === "done" || item.status === "failed",
+          ),
+        );
 
         if (task) void runTask(task.id);
 
@@ -95,27 +90,42 @@ export default function ReminderAlerts() {
     try {
       await fetch(`${API_URL}/api/reminders/${id}/done`, { method: "POST" });
       setItems((current) => current.filter((item) => item.id !== id));
+      setFinished((current) => current.filter((item) => item.id !== id));
     } catch {
       // Fica no ecrã para tentar outra vez
     }
   }
 
-  if (items.length === 0 && results.length === 0) return null;
+  async function retry(id: number) {
+    try {
+      await fetch(`${API_URL}/api/reminders/${id}/retry`, { method: "POST" });
+      setFinished((current) => current.filter((item) => item.id !== id));
+    } catch {
+      // Fica no ecrã para tentar outra vez
+    }
+  }
+
+  if (items.length === 0 && finished.length === 0) return null;
 
   return (
     <div className="reminder-alerts" role="alert">
-      {results.map((done) => (
-        <div className="reminder-alert" key={`task-${done.id}`}>
+      {finished.map((task) => (
+        <div className="reminder-alert" key={`task-${task.id}`}>
           <div style={{ whiteSpace: "pre-wrap", maxHeight: 200, overflow: "auto" }}>
-            {done.command}
-            <small>{done.result}</small>
+            {task.status === "failed" && "Falhou: "}
+            {task.text.slice(TASK_PREFIX.length)}
+            <small>{task.result}</small>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              setResults((current) => current.filter((r) => r.id !== done.id))
-            }
-          >
+          {task.status === "failed" && (
+            <button
+              type="button"
+              title="Pode repetir ações que já tenham sido feitas"
+              onClick={() => retry(task.id)}
+            >
+              Tentar de novo
+            </button>
+          )}
+          <button type="button" onClick={() => close(task.id)}>
             OK
           </button>
         </div>

@@ -23,3 +23,12 @@ def close_reminder(reminder_id: int):
         raise HTTPException(status_code=404, detail="Lembrete não encontrado.")
 
     return {"done": True}
+
+
+@router.post("/reminders/{reminder_id}/retry")
+def retry_task(reminder_id: int):
+
+    if not store.retry(reminder_id):
+        raise HTTPException(status_code=404, detail="Tarefa falhada não encontrada.")
+
+    return {"retry": True}
