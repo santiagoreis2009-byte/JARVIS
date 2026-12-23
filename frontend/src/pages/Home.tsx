@@ -29,7 +29,17 @@ const KnowledgeGraph = lazy(() => import("../components/KnowledgeGraph"));
 const VIEW_ORDER: View[] = ["chat", "history", "memory", "knowledge"];
 
 function Home() {
-  const { messages, isLoading, phase, send, reset, load, restore } = useChat();
+  const {
+    messages,
+    isLoading,
+    phase,
+    send,
+    stop,
+    regenerate,
+    reset,
+    load,
+    restore,
+  } = useChat();
   const { status, latency, llm } = useBackendStatus();
   const screen = useScreenVision();
 
@@ -120,6 +130,17 @@ function Home() {
 
   let orbState: OrbState = "idle";
 
+  // Ferramenta em curso: aproveita o texto dos cartões
+  const step = messages
+    .at(-1)
+    ?.steps?.find((item) => item.status === "running");
+
+  const activity = step
+    ? [step.runningLabel, step.name === "open_app" ? step.detail : ""]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+
   if (phase === "thinking" || phase === "tool") {
     orbState = "thinking";
   } else if (phase === "responding") {
@@ -130,7 +151,9 @@ function Home() {
 
   // A voz tem prioridade: a orbe "fala" enquanto o JARVIS fala
   if (voice === "speaking") {
-    orbState = "responding";
+    orbState = "speaking";
+  } else if (voice === "listening") {
+    orbState = "listening";
   } else if (voice === "transcribing") {
     orbState = "thinking";
   }
@@ -184,10 +207,13 @@ function Home() {
         <HoloDesk
           messages={messages}
           isLoading={isLoading}
+          activity={activity}
           orbState={orbState}
           status={status}
           llm={llm}
           latency={latency}
+          onStop={stop}
+          onRegenerate={regenerate}
           onSend={send}
           onClose={() => setHolo(false)}
         />
@@ -234,9 +260,18 @@ function Home() {
                 onDeletedActive={() => load([])}
               />
             ) : hasStarted ? (
-              <ChatWindow messages={messages} isLoading={isLoading} />
+              <ChatWindow
+                messages={messages}
+                isLoading={isLoading}
+                onRegenerate={regenerate}
+              />
             ) : (
-              <Hero status={status} state={orbState} issue={issue} />
+              <Hero
+                status={status}
+                state={orbState}
+                issue={issue}
+                activity={activity}
+              />
             )}
 
             {view === "chat" && (
@@ -244,6 +279,7 @@ function Home() {
                 key={draft?.nonce ?? 0}
                 draft={draft}
                 onSend={send}
+                onStop={stop}
                 disabled={isLoading}
               />
             )}

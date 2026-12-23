@@ -40,6 +40,8 @@ export async function sendMessage(message: string): Promise<ChatApiResponse> {
 export async function streamMessage(
   message: string,
   onEvent: (event: ChatEvent) => void,
+  signal?: AbortSignal,
+  regenerate = false,
 ): Promise<void> {
   const response = await fetch(`${API_URL}/api/chat/stream`, {
     method: "POST",
@@ -48,7 +50,9 @@ export async function streamMessage(
     },
     body: JSON.stringify({
       message,
+      regenerate,
     }),
+    signal,
   });
 
   if (!response.ok || !response.body) {

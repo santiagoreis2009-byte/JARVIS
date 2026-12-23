@@ -210,6 +210,8 @@
   color: var(--warm);
 }
 
+.holo-state.listening,
+.holo-state.speaking,
 .holo-state.thinking,
 .holo-state.responding {
   color: var(--accent);

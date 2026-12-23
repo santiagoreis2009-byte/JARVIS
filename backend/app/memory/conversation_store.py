@@ -143,6 +143,27 @@ class ConversationStore:
                 (now, conversation_id),
             )
 
+    def drop_last_turn(self, conversation_id: str, question: str) -> None:
+
+        """Apaga a última pergunta e a resposta, se for esta pergunta."""
+
+        with self._session() as conn:
+
+            row = conn.execute(
+                "SELECT id, payload FROM messages "
+                "WHERE conversation_id = ? AND role = 'user' "
+                "ORDER BY id DESC LIMIT 1",
+                (conversation_id,),
+            ).fetchone()
+
+            if row and json.loads(row["payload"]).get("content") == question:
+
+                conn.execute(
+                    "DELETE FROM messages "
+                    "WHERE conversation_id = ? AND id >= ?",
+                    (conversation_id, row["id"]),
+                )
+
     # =====================================================
     # LER
     # =====================================================

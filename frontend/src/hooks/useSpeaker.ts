@@ -142,7 +142,7 @@ export function useSpeaker(
           live.current.set(message.id, state);
         }
 
-        if (enabled && state.read && !message.isError) {
+        if (enabled && state.read && !message.isError && !message.stopped) {
           // Vai lendo cada frase assim que fica completa
           feed(message, state, false);
         } else {
@@ -156,7 +156,7 @@ export function useSpeaker(
       if (state) {
         live.current.delete(message.id);
 
-        if (message.isError) {
+        if (message.isError || message.stopped) {
           cancelSpeech();
         } else if (enabled && state.read) {
           // Fim da resposta: lê o que faltava

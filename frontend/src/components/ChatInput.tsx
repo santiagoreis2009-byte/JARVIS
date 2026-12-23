@@ -6,12 +6,13 @@ import type { Draft } from "../types";
 type ChatInputProps = {
   onSend: (text: string) => void;
   disabled: boolean;
+  onStop: () => void;
   draft: Draft | null;
 };
 
-function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
+function ChatInput({ onSend, onStop, disabled, draft }: ChatInputProps) {
   const [value, setValue] = useState(draft?.text ?? "");
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -44,6 +45,30 @@ function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
       input.setSelectionRange(input.value.length, input.value.length);
     }
   }, [disabled]);
+
+  // Ctrl + L salta para o campo de escrita
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.ctrlKey && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        inputRef.current?.focus();
+      }
+    }
+
+    window.addEventListener("keydown", onKey);
+
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // O campo cresce com o texto (o CSS limita a altura)
+  useEffect(() => {
+    const input = inputRef.current;
+
+    if (input) {
+      input.style.height = "auto";
+      input.style.height = `${input.scrollHeight}px`;
+    }
+  }, [value]);
 
   function submit() {
     if ((!value.trim() && !files.length) || disabled || uploading) return;
@@ -102,21 +127,37 @@ function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
           {uploading ? "…" : "📎"}
         </button>
 
-        <input
+        <textarea
           ref={inputRef}
           className="composer-input"
-          type="text"
+          rows={1}
           placeholder="Escreve um comando ou pergunta..."
           value={value}
-          disabled={disabled}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
+            // Shift + Enter muda de linha
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              e.preventDefault();
               submit();
             }
           }}
         />
 
+        {disabled ? (
+          <button
+            type="button"
+            className="send-button"
+            onClick={onStop}
+            aria-label="Parar resposta"
+            title="Parar resposta"
+          >
+            ■
+          </button>
+        ) : (
         <button
           className="send-button"
           onClick={submit}
@@ -139,13 +180,14 @@ function ChatInput({ onSend, disabled, draft }: ChatInputProps) {
             <path d="M13 6l6 6-6 6" />
           </svg>
         </button>
+        )}
       </div>
 
       <p className="composer-hint">
         {error ||
           (uploading
             ? "A carregar o ficheiro..."
-            : "Enter para enviar · arrasta um ficheiro para anexar")}
+            : "Enter envia · Shift+Enter nova linha · Ctrl+L foca")}
       </p>
     </div>
   );

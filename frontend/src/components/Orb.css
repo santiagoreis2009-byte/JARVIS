@@ -532,3 +532,31 @@
     opacity: 0;
   }
 }
+/* A ouvir: pulso calmo. A falar: ondas a sair do núcleo. */
+.jv-orb {
+  transition: filter 0.4s ease;
+}
+
+.jv-orb[data-state="listening"] {
+  --spin: 24s;
+  --pulse: 1.8s;
+  --glow: 0.85;
+}
+
+.jv-orb[data-state="listening"] .jv-ripple {
+  animation: jv-ripple 2.4s ease-out infinite;
+}
+
+.jv-orb[data-state="speaking"] {
+  --spin: 12s;
+  --pulse: 0.8s;
+  --glow: 0.95;
+}
+
+.jv-orb-hero[data-state="speaking"] {
+  --zs: 1.25;
+}
+
+.jv-orb[data-state="speaking"] .jv-ripple {
+  animation: jv-ripple 0.9s ease-out infinite;
+}

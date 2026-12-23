@@ -48,7 +48,10 @@ async def chat_stream(request: ChatRequest):
 
         try:
 
-            async for event in brain.process_stream(request.message):
+            async for event in brain.process_stream(
+                request.message,
+                request.regenerate,
+            ):
 
                 yield _sse(event)
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import ActivityList from "./ActivityList";
 import Markdown from "./Markdown";
@@ -8,6 +8,7 @@ import type { Message } from "../types";
 type ChatWindowProps = {
   messages: Message[];
   isLoading: boolean;
+  onRegenerate?: () => void;
 };
 
 function formatTime(time: number): string {
@@ -17,8 +18,19 @@ function formatTime(time: number): string {
   });
 }
 
-function ChatWindow({ messages, isLoading }: ChatWindowProps) {
+function ChatWindow({ messages, isLoading, onRegenerate }: ChatWindowProps) {
   const endRef = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState("");
+
+  async function copy(message: Message) {
+    try {
+      await navigator.clipboard.writeText(message.text);
+      setCopied(message.id);
+      window.setTimeout(() => setCopied(""), 1500);
+    } catch {
+      // Sem acesso à área de transferência: o botão não muda
+    }
+  }
 
   // Durante o streaming o scroll acompanha sem animação,
   // para não "tremer" a cada pedaço de texto.
@@ -57,6 +69,15 @@ function ChatWindow({ messages, isLoading }: ChatWindowProps) {
                   {formatTime(message.time)}
                 </span>
 
+                {message.durationMs !== undefined && (
+                  <span title="Tempo de resposta" style={{ textTransform: "none" }}>
+                    {(message.durationMs / 1000).toLocaleString("pt-PT", {
+                      maximumFractionDigits: 1,
+                    })}{" "}
+                    s
+                  </span>
+                )}
+
                 {message.pending && (
                   <span className="message-working">a processar</span>
                 )}
@@ -82,6 +103,24 @@ function ChatWindow({ messages, isLoading }: ChatWindowProps) {
                       )}
                     </>
                   )}
+                </div>
+              )}
+
+              {message.sender === "jarvis" && !message.pending && (
+                <div className="message-actions">
+                  <button type="button" onClick={() => void copy(message)}>
+                    {copied === message.id ? "Copiado" : "Copiar"}
+                  </button>
+
+                  {onRegenerate &&
+                    !isLoading &&
+                    !steps.length &&
+                    message === messages[messages.length - 1] &&
+                    messages[messages.length - 2]?.sender === "user" && (
+                      <button type="button" onClick={onRegenerate}>
+                        Repetir
+                      </button>
+                    )}
                 </div>
               )}
             </div>

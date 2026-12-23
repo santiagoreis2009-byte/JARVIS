@@ -4,6 +4,7 @@ import ChatInput from "./ChatInput";
 import ChatWindow from "./ChatWindow";
 import Clock from "./Clock";
 import Orb from "./Orb";
+import { stateLine } from "../utils/phrases";
 import StatusBar from "./StatusBar";
 import Waveform from "./Waveform";
 
@@ -20,10 +21,13 @@ type HoloDeskProps = {
   messages: Message[];
   isLoading: boolean;
   orbState: OrbState;
+  activity: string;
   status: BackendStatus;
   llm: LlmStatus;
   latency: number | null;
   onSend: (text: string) => void;
+  onStop: () => void;
+  onRegenerate: () => void;
   onClose: () => void;
 };
 
@@ -31,6 +35,8 @@ type Tone = "ok" | "bad" | "dim";
 
 const CORE_LABEL: Record<OrbState, string> = {
   idle: "Em espera",
+  listening: "A ouvir",
+  speaking: "A falar",
   thinking: "A processar",
   responding: "A responder",
   offline: "Offline",
@@ -178,10 +184,13 @@ function HoloDesk({
   messages,
   isLoading,
   orbState,
+  activity,
   status,
   llm,
   latency,
   onSend,
+  onStop,
+  onRegenerate,
   onClose,
 }: HoloDeskProps) {
   // Só lê o computador com o backend online
@@ -238,6 +247,8 @@ function HoloDesk({
 
         <p className={`holo-state ${orbState}`}>{CORE_LABEL[orbState]}</p>
 
+        <p className="holo-hint">{stateLine(orbState, activity)}</p>
+
         <Waveform state={orbState} />
       </div>
 
@@ -259,13 +270,22 @@ function HoloDesk({
       <div className="holo-bottom">
         {tail.length > 0 ? (
           <div className="holo-tail">
-            <ChatWindow messages={tail} isLoading={isLoading} />
+            <ChatWindow
+              messages={tail}
+              isLoading={isLoading}
+              onRegenerate={onRegenerate}
+            />
           </div>
         ) : (
           <p className="holo-hint">Escreve ao JARVIS para começar.</p>
         )}
 
-        <ChatInput draft={null} onSend={onSend} disabled={isLoading} />
+        <ChatInput
+          draft={null}
+          onSend={onSend}
+          onStop={onStop}
+          disabled={isLoading}
+        />
       </div>
     </section>
   );

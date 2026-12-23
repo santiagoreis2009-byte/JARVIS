@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 
 from app.agent.agent import Agent
@@ -135,6 +136,36 @@ class Brain:
 
         return await agent.run(command)
 
+    def _drop_last_turn(self, message: str) -> bool:
+
+        """
+        Retira a última pergunta e resposta, para a repetir sem ficar
+        duplicada. Recusa se essa resposta usou ferramentas, porque
+        repetir voltaria a fazer as ações.
+        """
+
+        history = self.memory.history()
+
+        for index in range(len(history) - 1, -1, -1):
+
+            if history[index].get("role") != "user":
+                continue
+
+            if history[index].get("content") != message:
+                break
+
+            if any(m.get("role") == "tool" for m in history[index:]):
+                return False
+
+            del history[index:]
+
+            if self.conversation_id is not None:
+                self.store.drop_last_turn(self.conversation_id, message)
+
+            break
+
+        return True
+
     # =========================================================
     # PROCESSAR MENSAGEM (resposta completa)
     # =========================================================
@@ -161,8 +192,17 @@ class Brain:
 
     async def process_stream(
         self,
-        message: str
+        message: str,
+        regenerate: bool = False
     ) -> AsyncIterator[dict]:
+
+        if regenerate and not self._drop_last_turn(message):
+
+            yield {
+                "type": "error",
+                "message": "Essa resposta fez ações, por isso não a repito.",
+            }
+            return
 
         # A conversa é criada na primeira mensagem
         if self.conversation_id is None:
@@ -190,29 +230,55 @@ class Brain:
 
         self._persist(conversation_id, [user_message])
 
-        async for event in self.agent.run_stream(message):
+        # Ferramentas já executadas, caso a resposta seja interrompida
+        used: list[str] = []
 
-            if event["type"] == "done":
+        try:
 
-                # O histórico guarda o que o JARVIS fez (ferramentas
-                # usadas e resultados) e só depois a resposta final.
-                trace = event.pop("trace", [])
+            async for event in self.agent.run_stream(message):
 
-                final = {
-                    "role": "assistant",
-                    "content": event["response"],
-                }
+                if event["type"] == "tool_end":
+                    used.append(event["name"])
 
-                # Se entretanto se abriu outra conversa, o contexto
-                # em memória já não é este: não se lhe acrescenta nada.
-                if self.conversation_id == conversation_id:
+                if event["type"] == "done":
 
-                    for step in trace:
+                    # O histórico guarda o que o JARVIS fez (ferramentas
+                    # usadas e resultados) e só depois a resposta final.
+                    trace = event.pop("trace", [])
 
-                        self.memory.add_message(step)
+                    final = {
+                        "role": "assistant",
+                        "content": event["response"],
+                    }
 
-                    self.memory.add_message(final)
+                    # Se entretanto se abriu outra conversa, o contexto
+                    # em memória já não é este: não se lhe acrescenta nada.
+                    if self.conversation_id == conversation_id:
 
-                self._persist(conversation_id, [*trace, final])
+                        for step in trace:
 
-            yield event
+                            self.memory.add_message(step)
+
+                        self.memory.add_message(final)
+
+                    self._persist(conversation_id, [*trace, final])
+
+                yield event
+
+        except (asyncio.CancelledError, GeneratorExit):
+
+            # O utilizador carregou em "parar": fica registado, para a
+            # pergunta não ficar sem resposta no histórico
+            note = "(Resposta interrompida pelo utilizador.)"
+
+            if used:
+                note += " Já tinha usado: " + ", ".join(used) + "."
+
+            final = {"role": "assistant", "content": note}
+
+            if self.conversation_id == conversation_id:
+                self.memory.add_message(final)
+
+            self._persist(conversation_id, [final])
+
+            raise
