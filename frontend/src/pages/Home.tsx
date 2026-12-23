@@ -15,6 +15,7 @@ import VoiceDock from "../components/VoiceDock";
 import ScreenBadge from "../components/ScreenBadge";
 import SettingsPanel from "../components/SettingsPanel";
 import MiniMode from "../components/MiniMode";
+import { desktop } from "../desktop";
 import {
   comboFrom,
   getSettings,
@@ -181,6 +182,15 @@ function Home() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isLoading, reset]);
 
+  // Na aplicação do Windows começa no painel compacto
+  useEffect(() => {
+    if (desktop) updateSettings({ mini: true });
+  }, []);
+
+  useEffect(() => {
+    desktop?.setCompact(mini);
+  }, [mini]);
+
   const hasStarted = messages.length > 0;
 
   const sentCount = messages.filter(
@@ -227,6 +237,14 @@ function Home() {
   } else if (voice === "transcribing") {
     orbState = "thinking";
   }
+
+  // A orbe do ambiente de trabalho reage como a da interface
+  useEffect(() => {
+    // "still": sem animações, como escolhido nas Definições
+    const still = settings.animations === "off" ? " still" : "";
+
+    desktop?.setState(orbState + still);
+  }, [orbState, settings.animations]);
 
   // Os atalhos levam sempre para a conversa
   function sendMessage(text: string) {
@@ -285,6 +303,7 @@ function Home() {
               messages={messages}
               isLoading={isLoading}
               onRegenerate={regenerate}
+              onChoice={send}
             />
           ) : (
             <p className="mini-empty">Em que posso ajudar?</p>
@@ -336,7 +355,7 @@ function Home() {
               className="ghost-button mini-toggle"
               onClick={() => updateSettings({ mini: true })}
             >
-              Modo orbe
+              {desktop ? "Painel compacto" : "Modo orbe"}
             </button>
 
             {view === "settings" ? (
@@ -368,6 +387,7 @@ function Home() {
                 messages={messages}
                 isLoading={isLoading}
                 onRegenerate={regenerate}
+                onChoice={send}
               />
             ) : (
               <Hero

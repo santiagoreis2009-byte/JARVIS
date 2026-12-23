@@ -274,6 +274,7 @@ function HoloDesk({
               messages={tail}
               isLoading={isLoading}
               onRegenerate={onRegenerate}
+              onChoice={onSend}
             />
           </div>
         ) : (

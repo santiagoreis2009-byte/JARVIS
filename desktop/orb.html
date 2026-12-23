@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  body { display: grid; place-items: center; user-select: none; }
+  /* Cada estado muda só a cor e a velocidade */
+  #orb {
+    --c: 34, 211, 238; --speed: 9s; --beat: 3.6s;
+    position: relative; width: 64px; height: 64px; border-radius: 50%;
+    cursor: pointer; transition: transform .2s;
+  }
+  #orb:hover { transform: scale(1.08); }
+  #orb i { position: absolute; border-radius: 50%; pointer-events: none; }
+  .halo { inset: 2px; box-shadow: 0 0 9px 2px rgba(var(--c), .65);
+          animation: breathe var(--beat) ease-in-out infinite; }
+  .ring, .ring2 {
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+  }
+  .ring { inset: 0; animation: spin var(--speed) linear infinite;
+          background: conic-gradient(transparent, rgb(var(--c)) 30%, transparent 45%,
+                      transparent 60%, rgba(var(--c), .8) 75%, transparent 80%); }
+  .ring2 { inset: 6px; animation: spin calc(var(--speed) * .6) linear infinite reverse;
+           background: conic-gradient(rgb(var(--c)), transparent 35%, transparent 65%, rgba(var(--c), .5)); }
+  .core { inset: 12px; overflow: hidden; animation: beat var(--beat) ease-in-out infinite;
+          background: radial-gradient(circle at 50% 50%, #fff 0, rgb(var(--c)) 22%, #07305c 62%, #040a16);
+          box-shadow: inset 0 0 8px rgba(var(--c), .9); }
+  /* Luz que se move por dentro */
+  .core::after { content: ""; position: absolute; inset: -30%;
+          background: conic-gradient(transparent, rgba(255,255,255,.35), transparent 30%,
+                      transparent 55%, rgba(var(--c), .6), transparent 80%);
+          filter: blur(3px); animation: spin calc(var(--speed) * .5) linear infinite; }
+  #orb.listening { --c: 52, 211, 153; --speed: 4s; --beat: 1.2s; }
+  #orb.thinking { --c: 167, 139, 250; --speed: 1.4s; --beat: 1s; }
+  #orb.responding, #orb.speaking { --speed: 3s; --beat: .7s; }
+  #orb.offline { filter: grayscale(1); opacity: .7; }
+  #orb.still i, #orb.still i::after { animation: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes breathe { 0%, 100% { opacity: .4; } 50% { opacity: 1; } }
+  @keyframes beat { 50% { transform: scale(1.1); } }
+  @media (prefers-reduced-motion: reduce) { #orb i, #orb i::after { animation: none !important; } }
+</style>
+</head>
+<body>
+<div id="orb" title="JARVIS (Ctrl+Alt+J) · arrasta para mover · botão direito para opções">
+  <i class="halo"></i><i class="ring"></i><i class="ring2"></i><i class="core"></i>
+</div>
+<script>
+  const orb = document.getElementById("orb");
+  const desktop = window.jarvisDesktop;
+
+  orb.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    orb.setPointerCapture(event.pointerId);
+    desktop.orb("down");
+  });
+  orb.addEventListener("pointermove", (event) => event.buttons & 1 && desktop.orb("move"));
+  orb.addEventListener("pointerup", (event) => event.button === 0 && desktop.orb("up"));
+  orb.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    desktop.orb("menu");
+  });
+  desktop.onState((state) => (orb.className = state));
+</script>
+</body>
+</html>

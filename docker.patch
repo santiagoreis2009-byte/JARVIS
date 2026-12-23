@@ -1,0 +1,98 @@
+diff --git a/backend/app/tools/implementations/sandbox_tool.py b/backend/app/tools/implementations/sandbox_tool.py
+index 0e61d15..1fca806 100644
+--- a/backend/app/tools/implementations/sandbox_tool.py
++++ b/backend/app/tools/implementations/sandbox_tool.py
+@@ -24,6 +24,7 @@ por defeito.
+ import io
+ import os
+ import re
++import shutil
+ import subprocess
+ import tarfile
+ import threading
+@@ -147,16 +148,44 @@ def default_runner(command: list[str], data: bytes, timeout: int):
+ 
+ 
+ def docker_desktop() -> Path | None:
+-    """O programa do Docker Desktop no Windows, se estiver instalado."""
+-
+-    folder = os.environ.get("ProgramFiles")
++    """
++    O programa (ou atalho) do Docker Desktop no Windows. A instalação pode
++    ser para todos os utilizadores, só para um, ou noutra pasta.
++    """
+ 
+-    if os.name != "nt" or not folder:
++    if os.name != "nt":
+         return None
+ 
+-    path = Path(folder) / "Docker/Docker/Docker Desktop.exe"
++    env = os.environ.get
++    candidates = []
++
++    for variable, rest in (
++        ("ProgramFiles", "Docker/Docker"),
++        ("ProgramW6432", "Docker/Docker"),
++        ("LOCALAPPDATA", "Programs/DockerDesktop"),
++        ("LOCALAPPDATA", "Programs/Docker/Docker"),
++        ("LOCALAPPDATA", "Docker"),
++    ):
++        if env(variable):
++            candidates.append(Path(env(variable)) / rest / "Docker Desktop.exe")
++
++    # A partir do comando: <instalação>/resources/bin/docker.exe
++    command = shutil.which("docker")
++
++    if command:
++        parents = Path(command).resolve().parents
++        candidates += [folder / "Docker Desktop.exe" for folder in parents[:3]]
++
++    # Por fim, o atalho do menu Iniciar
++    for variable in ("ProgramData", "APPDATA"):
++        if env(variable):
++            menu = Path(env(variable)) / "Microsoft/Windows/Start Menu/Programs"
++            candidates += [
++                menu / "Docker Desktop.lnk",
++                menu / "Docker/Docker Desktop.lnk",
++            ]
+ 
+-    return path if path.exists() else None
++    return next((path for path in candidates if path.is_file()), None)
+ 
+ 
+ class SandboxTool(BaseTool):
+@@ -437,7 +466,8 @@ class SandboxTool(BaseTool):
+         ):
+             if docker_desktop() is None:
+                 raise SandboxError(
+-                    "O Docker não está a correr. Abre o Docker Desktop."
++                    "O Docker não está a correr e não encontrei o Docker "
++                    "Desktop para o abrir. Abre-o à mão e pede outra vez."
+                 )
+ 
+             raise NeedsPermission(
+diff --git a/backend/test_permissions.py b/backend/test_permissions.py
+index 33a408a..fd81425 100644
+--- a/backend/test_permissions.py
++++ b/backend/test_permissions.py
+@@ -81,3 +81,20 @@ def test_agent_continues_after_yes(monkeypatch):
+     assert docker.started
+     assert events[-1]["response"] == "O jogo passou o teste."
+     assert any(e["type"] == "tool_end" and e["ok"] for e in events)
++
++
++def test_finds_per_user_install(monkeypatch, tmp_path):
++    program = tmp_path / "Programs/DockerDesktop/Docker Desktop.exe"
++    program.parent.mkdir(parents=True)
++    program.write_text("")
++
++    for name in ("ProgramFiles", "ProgramW6432", "ProgramData", "APPDATA"):
++        monkeypatch.delenv(name, raising=False)
++
++    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
++    monkeypatch.setattr(sandbox_tool.shutil, "which", lambda _: None)
++    # Só o nome do sistema é simulado: os caminhos continuam os daqui
++    fake_os = type("Os", (), {"name": "nt", "environ": sandbox_tool.os.environ})
++    monkeypatch.setattr(sandbox_tool, "os", fake_os)
++
++    assert sandbox_tool.docker_desktop() == program

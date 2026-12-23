@@ -1282,3 +1282,46 @@ html[data-motion="off"] *::after {
   animation: none !important;
   transition: none !important;
 }
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(440px, 100%);
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: rgba(8, 16, 28, 0.9);
+}
+
+.choices button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.choices button:hover,
+.choices button:focus-visible {
+  border-color: var(--accent);
+  background: rgba(0, 229, 255, 0.08);
+}
+
+.choices span {
+  font-family: var(--mono);
+  color: var(--accent);
+}
+
+.choices p {
+  margin: 2px 4px 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}

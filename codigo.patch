@@ -1,0 +1,104 @@
+diff --git a/backend/app/agent/agent.py b/backend/app/agent/agent.py
+index a0eac12..28b53ec 100644
+--- a/backend/app/agent/agent.py
++++ b/backend/app/agent/agent.py
+@@ -173,6 +173,10 @@ def _debug(title: str, content=None):
+     print()
+ 
+ 
++# O utilizador pediu código (e não apenas um resultado)?
++_WANTS_CODE = re.compile(r"\b(codigo|script|programa|jogo|funcao)\b")
++
++
+ def _plain_text(text: str) -> str:
+ 
+     """Minúsculas e sem acentos, para comparar texto."""
+@@ -354,11 +358,15 @@ class Agent:
+         # Resultados já obtidos neste pedido (nome + argumentos)
+         executed: dict[str, str] = {}
+ 
++        # Último código corrido neste pedido: (linguagem, código)
++        ran_code: tuple[str, str] | None = None
++
+         if approved is not None:
+ 
+             tool, pending = approved
+             used_tool = True
+             arguments = pending["arguments"]
++            ran_code = self._code_of(tool.name, arguments) or ran_code
+ 
+             yield {
+                 "type": "tool_start",
+@@ -540,6 +548,9 @@ class Agent:
+                     # resposta diz "feito", o utilizador tem de saber.
+                     content = f"{content}{DELETE_NOT_DONE_NOTE}"
+ 
++                if not tool_calls and ran_code:
++                    content = self._with_code(content, ran_code, messages)
++
+                 yield {
+                     "type": "done",
+                     "response": self._honest(
+@@ -724,6 +735,7 @@ class Agent:
+                     )
+ 
+                 executed[key] = result
++                ran_code = self._code_of(name, arguments) or ran_code
+ 
+                 if name == "memory":
+ 
+@@ -808,6 +820,34 @@ class Agent:
+     # AUXILIARES
+     # =====================================================
+ 
++    @staticmethod
++    def _code_of(name, arguments) -> tuple[str, str] | None:
++
++        code = arguments.get("code") if name == "run_code" else None
++
++        if not isinstance(code, str) or not code.strip():
++            return None
++
++        return str(arguments.get("language") or "python"), code.strip()
++
++    @staticmethod
++    def _with_code(content: str, ran_code, messages: list) -> str:
++
++        """Quem pede código tem de o ver, mesmo que o modelo o omita."""
++
++        asked = [
++            _plain_text(m.get("content") or "")
++            for m in messages
++            if m.get("role") == "user"
++        ][-3:]
++
++        if "```" in content or not any(map(_WANTS_CODE.search, asked)):
++            return content
++
++        language, code = ran_code
++
++        return f"{content}\n\n```{language}\n{code}\n```"
++
+     def _pending_tool(self):
+ 
+         """A ferramenta com uma escrita à espera de confirmação."""
+diff --git a/backend/test_permissions.py b/backend/test_permissions.py
+index 9b2fa84..391de85 100644
+--- a/backend/test_permissions.py
++++ b/backend/test_permissions.py
+@@ -167,3 +167,15 @@ def test_game_with_input_really_runs(tmp_path):
+ 
+     assert result.startswith("SUCESSO"), result
+     assert "Acertaste" in result and "novamente? (s/n) n" in result
++
++
++def test_code_is_shown_when_asked():
++    ran = ("python", "print(1)")
++
++    def answer(question, content="Testado."):
++        messages = [{"role": "user", "content": question}]
++        return Agent._with_code(content, ran, messages)
++
++    assert "```python\nprint(1)\n```" in answer("faz um jogo e testa")
++    assert answer("quanto é 2 elevado a 100?") == "Testado."
++    assert answer("faz um jogo", "```py\nx\n```") == "```py\nx\n```"

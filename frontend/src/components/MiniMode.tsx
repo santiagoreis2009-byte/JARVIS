@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import "./MiniMode.css";
+import { desktop } from "../desktop";
 import type { OrbState } from "../types";
 
 type MiniModeProps = {
@@ -16,7 +17,10 @@ function MiniMode({ state, onExpand, children }: MiniModeProps) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        setOpen(false);
+        desktop?.hide();
+      }
     };
 
     window.addEventListener("keydown", onKey);
@@ -26,7 +30,10 @@ function MiniMode({ state, onExpand, children }: MiniModeProps) {
 
   return (
     <>
-      <div className="mini-panel" hidden={!open}>
+      <div
+        className={`mini-panel${desktop ? " in-app" : ""}`}
+        hidden={!desktop && !open}
+      >
         <div className="mini-head">
           <span>JARVIS</span>
           <button type="button" className="memory-btn" onClick={onExpand}>
@@ -35,7 +42,10 @@ function MiniMode({ state, onExpand, children }: MiniModeProps) {
           <button
             type="button"
             className="memory-btn"
-            onClick={() => setOpen(false)}
+            onClick={() => {
+              setOpen(false);
+              desktop?.hide();
+            }}
           >
             Fechar
           </button>
@@ -43,13 +53,16 @@ function MiniMode({ state, onExpand, children }: MiniModeProps) {
         {children}
       </div>
 
-      <button
-        type="button"
-        className={`mini-orb ${state}`}
-        aria-expanded={open}
-        aria-label={open ? "Fechar o painel" : "Abrir o painel do JARVIS"}
-        onClick={() => setOpen((value) => !value)}
-      />
+      {/* Na aplicação, a orbe é uma janela própria no ecrã */}
+      {!desktop && (
+        <button
+          type="button"
+          className={`mini-orb ${state}`}
+          aria-expanded={open}
+          aria-label={open ? "Fechar o painel" : "Abrir o painel do JARVIS"}
+          onClick={() => setOpen((value) => !value)}
+        />
+      )}
     </>
   );
 }

@@ -17,12 +17,19 @@ import {
   type SystemSettings,
 } from "../services/settings";
 import { describeFailure } from "../utils/errors";
+import { desktop } from "../desktop";
 
 function SettingsPanel() {
   const settings = useSettings();
   const [system, setSystem] = useState<SystemSettings | null>(null);
   const [error, setError] = useState("");
   const [recording, setRecording] = useState<ShortcutId | null>(null);
+
+  const [orbOn, setOrbOn] = useState(true);
+
+  useEffect(() => {
+    void desktop?.orbEnabled().then(setOrbOn);
+  }, []);
 
   useEffect(() => {
     fetchSystemSettings()
@@ -179,6 +186,11 @@ function SettingsPanel() {
 
           <fieldset className="settings-group">
             <legend>Aspeto e avisos</legend>
+            {desktop &&
+              toggle("Orbe no ecrã (Ctrl+Alt+J abre sempre)", orbOn, (on) => {
+                setOrbOn(on);
+                void desktop?.orbEnabled(on);
+              })}
             {toggle("Mostrar widgets", settings.widgets, (widgets) =>
               updateSettings({ widgets }),
             )}

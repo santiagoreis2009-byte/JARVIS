@@ -3,6 +3,7 @@ import re
 import unicodedata
 import asyncio
 from collections.abc import AsyncIterator, Mapping
+from app.tools.permission import is_approval
 from app.knowledge.context import build_knowledge_block
 
 from app.memory.instructions import (
@@ -172,6 +173,10 @@ def _debug(title: str, content=None):
     print()
 
 
+# O utilizador pediu código (e não apenas um resultado)?
+_WANTS_CODE = re.compile(r"\b(codigo|script|programa|jogo|funcao)\b")
+
+
 def _plain_text(text: str) -> str:
 
     """Minúsculas e sem acentos, para comparar texto."""
@@ -241,12 +246,19 @@ class Agent:
         # Uma escrita à espera de confirmação? Só a mensagem seguinte
         # do utilizador a pode autorizar; o modelo não entra nisto.
         writer = self._pending_tool()
+        approved = None
 
         if writer is not None:
 
             pending = writer.take_pending()
 
-            if pending and _plain_text(message).strip(" .!") == "confirmo":
+            # Resolver um problema: basta um "sim", e o agente continua
+            if pending and pending.get("question"):
+
+                if is_approval(_plain_text(message)):
+                    approved = (writer, pending)
+
+            elif pending and _plain_text(message).strip(" .!") == "confirmo":
 
                 async for event in self._run_confirmed(writer, pending):
                     yield event
@@ -345,6 +357,64 @@ class Agent:
 
         # Resultados já obtidos neste pedido (nome + argumentos)
         executed: dict[str, str] = {}
+
+        # Último código corrido neste pedido: (linguagem, código)
+        ran_code: tuple[str, str] | None = None
+
+        if approved is not None:
+
+            tool, pending = approved
+            used_tool = True
+            arguments = pending["arguments"]
+            ran_code = self._code_of(tool.name, arguments) or ran_code
+
+            yield {
+                "type": "tool_start",
+                "name": tool.name,
+                "arguments": self._plain(arguments),
+            }
+
+            try:
+                result = await asyncio.to_thread(
+                    tool.run_confirmed,
+                    pending,
+                    "sempre" in _plain_text(message),
+                )
+                ok = True
+
+            except Exception as error:
+                result, ok = str(error), False
+
+            yield {
+                "type": "tool_end",
+                "name": tool.name,
+                "ok": self._succeeded(tool.name, arguments, result, ok),
+                "result": result,
+            }
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"function": {"name": tool.name, "arguments": arguments}}
+                    ],
+                }
+            )
+            messages.append(
+                {"role": "tool", "tool_name": tool.name, "content": result}
+            )
+
+            # Pode surgir um segundo problema: volta a perguntar
+            if getattr(tool, "pending", None) is not None:
+
+                yield {
+                    "type": "done",
+                    "response": tool.pending["question"],
+                    "options": tool.pending["options"],
+                    "trace": self._trace(messages, base, skip),
+                }
+                return
 
         for iteration in range(1, MAX_ITERATIONS + 1):
 
@@ -477,6 +547,9 @@ class Agent:
                     # Foi avisado e continua sem tentar apagar: se a
                     # resposta diz "feito", o utilizador tem de saber.
                     content = f"{content}{DELETE_NOT_DONE_NOTE}"
+
+                if not tool_calls and ran_code:
+                    content = self._with_code(content, ran_code, messages)
 
                 yield {
                     "type": "done",
@@ -662,6 +735,7 @@ class Agent:
                     )
 
                 executed[key] = result
+                ran_code = self._code_of(name, arguments) or ran_code
 
                 if name == "memory":
 
@@ -709,7 +783,7 @@ class Agent:
 
             if writer is not None:
 
-                preview = next(
+                preview = writer.pending.get("question") or next(
                     m["content"] for m in reversed(messages)
                     if m.get("tool_name") == writer.name
                     and "confirmo" in m["content"]
@@ -718,6 +792,7 @@ class Agent:
                 yield {
                     "type": "done",
                     "response": preview,
+                    "options": writer.pending.get("options", []),
                     "trace": self._trace(messages, base, skip),
                 }
                 return
@@ -744,6 +819,34 @@ class Agent:
     # =====================================================
     # AUXILIARES
     # =====================================================
+
+    @staticmethod
+    def _code_of(name, arguments) -> tuple[str, str] | None:
+
+        code = arguments.get("code") if name == "run_code" else None
+
+        if not isinstance(code, str) or not code.strip():
+            return None
+
+        return str(arguments.get("language") or "python"), code.strip()
+
+    @staticmethod
+    def _with_code(content: str, ran_code, messages: list) -> str:
+
+        """Quem pede código tem de o ver, mesmo que o modelo o omita."""
+
+        asked = [
+            _plain_text(m.get("content") or "")
+            for m in messages
+            if m.get("role") == "user"
+        ][-3:]
+
+        if "```" in content or not any(map(_WANTS_CODE.search, asked)):
+            return content
+
+        language, code = ran_code
+
+        return f"{content}\n\n```{language}\n{code}\n```"
 
     def _pending_tool(self):
 

@@ -1,0 +1,397 @@
+diff --git a/backend/app/agent/agent.py b/backend/app/agent/agent.py
+index 161491d..a0eac12 100644
+--- a/backend/app/agent/agent.py
++++ b/backend/app/agent/agent.py
+@@ -367,7 +367,11 @@ class Agent:
+             }
+ 
+             try:
+-                result = await asyncio.to_thread(tool.run_confirmed, pending)
++                result = await asyncio.to_thread(
++                    tool.run_confirmed,
++                    pending,
++                    "sempre" in _plain_text(message),
++                )
+                 ok = True
+ 
+             except Exception as error:
+@@ -399,6 +403,7 @@ class Agent:
+                 yield {
+                     "type": "done",
+                     "response": tool.pending["question"],
++                    "options": tool.pending["options"],
+                     "trace": self._trace(messages, base, skip),
+                 }
+                 return
+@@ -775,6 +780,7 @@ class Agent:
+                 yield {
+                     "type": "done",
+                     "response": preview,
++                    "options": writer.pending.get("options", []),
+                     "trace": self._trace(messages, base, skip),
+                 }
+                 return
+diff --git a/backend/app/tools/implementations/sandbox_tool.py b/backend/app/tools/implementations/sandbox_tool.py
+index 1fca806..a03bd65 100644
+--- a/backend/app/tools/implementations/sandbox_tool.py
++++ b/backend/app/tools/implementations/sandbox_tool.py
+@@ -51,6 +51,15 @@ MAX_OUTPUT_CHARS = 2500
+ MAX_OUTPUT_BYTES = 20_000
+ MAX_PACKAGES = 10
+ 
++# Módulos que posso propor instalar quando faltam. A lista é fechada para
++# um nome inventado não levar a instalar um pacote qualquer.
++KNOWN_MODULES = {
++    "pygame": "pygame", "numpy": "numpy", "requests": "requests",
++    "PIL": "pillow", "pandas": "pandas", "matplotlib": "matplotlib",
++    "colorama": "colorama", "pyglet": "pyglet", "arcade": "arcade",
++}
++_MISSING = re.compile(r"No module named '([A-Za-z0-9_]+)")
++
+ BUILD_TIMEOUT_SECONDS = 600
+ DOCKER_START_SECONDS = 180
+ 
+@@ -247,6 +256,8 @@ class SandboxTool(BaseTool):
+         self._allow_install = allow_install
+         # Pedido à espera de autorização
+         self.pending: dict | None = None
++        # "Sim, sempre": vale só até o JARVIS ser fechado
++        self.always: set[str] = set()
+ 
+     # Só o Agent a chama
+     def can_handle(self, message: str) -> bool:
+@@ -258,14 +269,34 @@ class SandboxTool(BaseTool):
+ 
+     def execute(self, arguments, granted=frozenset()):
+         try:
+-            return self._execute(arguments, granted)
++            try:
++                return self._execute(arguments, granted)
++
++            except NeedsPermission as need:
++                if need.remember not in self.always:
++                    raise
++
++                need.fix()
++
++                return self._execute(arguments, granted)
+ 
+         except NeedsPermission as need:
+             self.pending = {
+                 "name": "run_code",
+                 "question": need.question,
+                 "fix": need.fix,
+-                "arguments": dict(arguments),
++                "arguments": dict(need.arguments or arguments),
++                "remember": need.remember,
++                "options": [
++                    {"label": "Sim, avançar", "reply": "sim"},
++                    *(
++                        [{"label": "Sim, sempre (até fechar o JARVIS)",
++                          "reply": "sim, sempre"}]
++                        if need.remember else []
++                    ),
++                    *need.options,
++                    {"label": "Não", "reply": "não"},
++                ],
+                 "granted": granted | ({need.grant} if need.grant else set()),
+                 "time": time.monotonic(),
+             }
+@@ -280,7 +311,10 @@ class SandboxTool(BaseTool):
+ 
+         return None
+ 
+-    def run_confirmed(self, pending: dict) -> str:
++    def run_confirmed(self, pending: dict, always: bool = False) -> str:
++        if always and pending["remember"]:
++            self.always.add(pending["remember"])
++
+         if pending["fix"]:
+             pending["fix"]()
+ 
+@@ -356,12 +390,38 @@ class SandboxTool(BaseTool):
+                 volume = f"jarvis-deps-{uuid.uuid4().hex[:12]}"
+                 self._install(packages, volume)
+ 
+-            return self._run(language, command, archive, volume)
++            result = self._run(language, command, archive, volume)
++            self._offer_missing(result, arguments, language, packages)
++
++            return result
+ 
+         finally:
+             if volume:
+                 self._runner(["docker", "volume", "rm", "-f", volume], b"", 30)
+ 
++    def _offer_missing(self, result, arguments, language, packages):
++        found = _MISSING.search(result)
++
++        if language != "python" or not found or result.startswith("SUCESSO"):
++            return
++
++        package = KNOWN_MODULES.get(found.group(1))
++
++        # Já se tentou instalar: não se volta a perguntar o mesmo
++        if package is None or package in packages:
++            return
++
++        raise NeedsPermission(
++            f"Falta a biblioteca **{package}** para testar o código. Posso "
++            "instalá-la da Internet, só para este teste?",
++            grant="install",
++            arguments={**arguments, "packages": [*packages, package]},
++            options=[(
++                "Fazer sem bibliotecas externas",
++                "Não instales. Faz o mesmo só com a biblioteca padrão.",
++            )],
++        )
++
+     def _base_command(self, memory: str, tmp_size: str) -> list[str]:
+         return [
+             "docker", "run", "--rm", "-i", "--init",
+@@ -474,6 +534,11 @@ class SandboxTool(BaseTool):
+                 "O Docker não está a correr. Posso abrir o Docker Desktop "
+                 "e continuar?",
+                 fix=self._start_docker,
++                remember="docker",
++                options=[(
++                    "Não testar, mostra só o código",
++                    "Não abras o Docker. Mostra só o código, sem testar.",
++                )],
+             )
+ 
+         if code == 125:
+diff --git a/backend/app/tools/permission.py b/backend/app/tools/permission.py
+index 236b57a..8b60983 100644
+--- a/backend/app/tools/permission.py
++++ b/backend/app/tools/permission.py
+@@ -11,8 +11,15 @@ import re
+ 
+ class NeedsPermission(Exception):
+ 
+-    def __init__(self, question: str, fix=None, grant: str = ""):
++    def __init__(
++        self, question: str, fix=None, grant: str = "",
++        options=(), arguments=None, remember: str = "",
++    ):
+         super().__init__(question)
++        self.arguments = arguments  # substituem os do pedido original
++        self.remember = remember    # o que "sim, sempre" autoriza
++        # Botões extra: (texto do botão, mensagem que é enviada)
++        self.options = [{"label": a, "reply": b} for a, b in options]
+         self.question = question
+         self.fix = fix          # função que resolve o problema
+         self.grant = grant      # autorização válida só para este pedido
+diff --git a/backend/test_permissions.py b/backend/test_permissions.py
+index fd81425..b8a78c0 100644
+--- a/backend/test_permissions.py
++++ b/backend/test_permissions.py
+@@ -98,3 +98,36 @@ def test_finds_per_user_install(monkeypatch, tmp_path):
+     monkeypatch.setattr(sandbox_tool, "os", fake_os)
+ 
+     assert sandbox_tool.docker_desktop() == program
++
++
++def test_offers_missing_module_and_options(monkeypatch):
++    class Missing(Docker):
++        started = True
++
++        def __call__(self, command, data, timeout):
++            if "pip" in command:
++                self.installs += 1
++            if "pip" in command or self.installs:
++                return 0, "jogo ok", False
++            return 1, "ModuleNotFoundError: No module named 'pygame'", False
++
++    tool = SandboxTool(runner=Missing(), allow_install=False)
++
++    assert "pygame" in tool.execute({"code": "import pygame"})
++    labels = [option["label"] for option in tool.pending["options"]]
++    assert "Fazer sem bibliotecas externas" in labels and "Não" in labels
++    assert tool.run_confirmed(tool.take_pending()).startswith("SUCESSO")
++
++
++def test_always_opens_docker_without_asking(monkeypatch):
++    monkeypatch.setattr(sandbox_tool, "docker_desktop", lambda: "docker.exe")
++    docker = Docker()
++    tool = SandboxTool(runner=docker)
++    tool._start_docker = lambda: setattr(docker, "started", True)
++
++    tool.execute({"code": "print(1)"})
++    tool.run_confirmed(tool.take_pending(), always=True)
++    docker.started = False
++
++    assert tool.execute({"code": "print(1)"}).startswith("SUCESSO")
++    assert tool.pending is None
+diff --git a/frontend/src/components/ChatWindow.tsx b/frontend/src/components/ChatWindow.tsx
+index 5f82b5e..d69ef0c 100644
+--- a/frontend/src/components/ChatWindow.tsx
++++ b/frontend/src/components/ChatWindow.tsx
+@@ -15,6 +15,7 @@ type ChatWindowProps = {
+   messages: Message[];
+   isLoading: boolean;
+   onRegenerate?: () => void;
++  onChoice: (reply: string) => void;
+ };
+ 
+ function formatTime(time: number): string {
+@@ -24,7 +25,12 @@ function formatTime(time: number): string {
+   });
+ }
+ 
+-function ChatWindow({ messages, isLoading, onRegenerate }: ChatWindowProps) {
++function ChatWindow({
++  messages,
++  isLoading,
++  onRegenerate,
++  onChoice,
++}: ChatWindowProps) {
+   const scrollRef = useRef<HTMLElement>(null);
+   const innerRef = useRef<HTMLDivElement>(null);
+ 
+@@ -198,6 +204,25 @@ function ChatWindow({ messages, isLoading, onRegenerate }: ChatWindowProps) {
+                   </div>
+                 )}
+ 
++                {/* Só o pedido mais recente pode ser respondido */}
++                {message.choices?.length &&
++                !isLoading &&
++                message === messages[messages.length - 1] ? (
++                  <div className="choices" role="group" aria-label="Respostas">
++                    {message.choices.map((choice, index) => (
++                      <button
++                        type="button"
++                        key={choice.reply}
++                        onClick={() => onChoice(choice.reply)}
++                      >
++                        <span aria-hidden="true">{index + 1}</span>
++                        {choice.label}
++                      </button>
++                    ))}
++                    <p>ou escreve outra resposta</p>
++                  </div>
++                ) : null}
++
+                 {message.sender === "jarvis" && !message.pending && (
+                   <div className="message-actions">
+                     <button type="button" onClick={() => void copy(message)}>
+diff --git a/frontend/src/components/HoloDesk.tsx b/frontend/src/components/HoloDesk.tsx
+index eb34134..9a47f42 100644
+--- a/frontend/src/components/HoloDesk.tsx
++++ b/frontend/src/components/HoloDesk.tsx
+@@ -274,6 +274,7 @@ function HoloDesk({
+               messages={tail}
+               isLoading={isLoading}
+               onRegenerate={onRegenerate}
++              onChoice={onSend}
+             />
+           </div>
+         ) : (
+diff --git a/frontend/src/hooks/useChat.ts b/frontend/src/hooks/useChat.ts
+index e868fd9..aa71c80 100644
+--- a/frontend/src/hooks/useChat.ts
++++ b/frontend/src/hooks/useChat.ts
+@@ -195,6 +195,7 @@ export function useChat() {
+             patch((message) => ({
+               ...message,
+               text: event.response,
++              choices: event.options,
+               pending: false,
+               durationMs: Date.now() - started,
+             }));
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 8fd8d11..dd10ca1 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -1282,3 +1282,46 @@ html[data-motion="off"] *::after {
+   animation: none !important;
+   transition: none !important;
+ }
++
++.choices {
++  display: flex;
++  flex-direction: column;
++  gap: 6px;
++  width: min(440px, 100%);
++  margin-top: 8px;
++  padding: 8px;
++  border: 1px solid var(--border-strong);
++  border-radius: 12px;
++  background: rgba(8, 16, 28, 0.9);
++}
++
++.choices button {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  padding: 9px 12px;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++  background: transparent;
++  color: var(--text);
++  font: inherit;
++  text-align: left;
++  cursor: pointer;
++}
++
++.choices button:hover,
++.choices button:focus-visible {
++  border-color: var(--accent);
++  background: rgba(0, 229, 255, 0.08);
++}
++
++.choices span {
++  font-family: var(--mono);
++  color: var(--accent);
++}
++
++.choices p {
++  margin: 2px 4px 0;
++  font-size: 12px;
++  color: var(--text-muted);
++}
+diff --git a/frontend/src/pages/Home.tsx b/frontend/src/pages/Home.tsx
+index c90d3f5..b81b5b2 100644
+--- a/frontend/src/pages/Home.tsx
++++ b/frontend/src/pages/Home.tsx
+@@ -303,6 +303,7 @@ function Home() {
+               messages={messages}
+               isLoading={isLoading}
+               onRegenerate={regenerate}
++              onChoice={send}
+             />
+           ) : (
+             <p className="mini-empty">Em que posso ajudar?</p>
+@@ -386,6 +387,7 @@ function Home() {
+                 messages={messages}
+                 isLoading={isLoading}
+                 onRegenerate={regenerate}
++                onChoice={send}
+               />
+             ) : (
+               <Hero
+diff --git a/frontend/src/types.ts b/frontend/src/types.ts
+index d8a715c..0749dd6 100644
+--- a/frontend/src/types.ts
++++ b/frontend/src/types.ts
+@@ -25,8 +25,12 @@ export type Message = {
+   // Quanto tempo demorou a resposta
+   durationMs?: number;
+   steps?: Step[];
++  // Respostas propostas quando o JARVIS pede autorização
++  choices?: Choice[];
+ };
+ 
++export type Choice = { label: string; reply: string };
++
+ export type BackendStatus = "checking" | "online" | "offline";
+ 
+ // Estado do modelo de IA (Ollama)
+@@ -145,5 +149,5 @@ export type ChatEvent =
+   | { type: "reset" }
+   | { type: "tool_start"; name: string; arguments: Record<string, unknown> }
+   | { type: "tool_end"; name: string; ok: boolean; result: string }
+-  | { type: "done"; response: string }
++  | { type: "done"; response: string; options?: Choice[] }
+   | { type: "error"; message: string };
+\ No newline at end of file

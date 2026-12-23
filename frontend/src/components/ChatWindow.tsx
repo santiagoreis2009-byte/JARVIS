@@ -15,6 +15,7 @@ type ChatWindowProps = {
   messages: Message[];
   isLoading: boolean;
   onRegenerate?: () => void;
+  onChoice: (reply: string) => void;
 };
 
 function formatTime(time: number): string {
@@ -24,7 +25,12 @@ function formatTime(time: number): string {
   });
 }
 
-function ChatWindow({ messages, isLoading, onRegenerate }: ChatWindowProps) {
+function ChatWindow({
+  messages,
+  isLoading,
+  onRegenerate,
+  onChoice,
+}: ChatWindowProps) {
   const scrollRef = useRef<HTMLElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
 
@@ -197,6 +203,25 @@ function ChatWindow({ messages, isLoading, onRegenerate }: ChatWindowProps) {
                     )}
                   </div>
                 )}
+
+                {/* Só o pedido mais recente pode ser respondido */}
+                {message.choices?.length &&
+                !isLoading &&
+                message === messages[messages.length - 1] ? (
+                  <div className="choices" role="group" aria-label="Respostas">
+                    {message.choices.map((choice, index) => (
+                      <button
+                        type="button"
+                        key={choice.reply}
+                        onClick={() => onChoice(choice.reply)}
+                      >
+                        <span aria-hidden="true">{index + 1}</span>
+                        {choice.label}
+                      </button>
+                    ))}
+                    <p>ou escreve outra resposta</p>
+                  </div>
+                ) : null}
 
                 {message.sender === "jarvis" && !message.pending && (
                   <div className="message-actions">

@@ -38,6 +38,18 @@ def startup_script(root: Path, python: str) -> str:
     def quoted(value) -> str:
         return '"' + str(value).replace("%", "%%") + '"'
 
+    app = root / "desktop/node_modules/electron/dist/electron.exe"
+
+    # Com a aplicação instalada, é ela que arranca o resto
+    if app.exists():
+        lines = [
+            "@echo off",
+            "chcp 65001 >nul",
+            f'start "" {quoted(app)} {quoted(root / "desktop")}',
+        ]
+
+        return "\r\n".join(lines) + "\r\n"
+
     lines = [
         "@echo off",
         "chcp 65001 >nul",

@@ -73,3 +73,17 @@
   text-align: center;
   color: var(--text-muted);
 }
+
+/* Na aplicação, o painel enche a janela e a voz fica por baixo dele */
+.mini-panel.in-app {
+  inset: 0 0 124px;
+  width: auto;
+  height: auto;
+  border: none;
+  border-radius: 0;
+}
+
+body:has(.mini-panel.in-app) .voice-dock {
+  right: 12px;
+  bottom: 12px;
+}

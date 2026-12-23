@@ -22,16 +22,20 @@ por defeito.
 """
 
 import io
+import os
 import re
+import shutil
 import subprocess
 import tarfile
 import threading
+import time
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
 from app.tools.base_tool import BaseTool
 from app.tools.implementations.web_search_tool import read_setting
+from app.tools.permission import NeedsPermission
 
 IMAGES = {
     "python": "jarvis-sandbox-python",
@@ -46,6 +50,41 @@ MAX_CODE_CHARS = 20_000
 MAX_OUTPUT_CHARS = 2500
 MAX_OUTPUT_BYTES = 20_000
 MAX_PACKAGES = 10
+
+# Módulos que posso propor instalar quando faltam. A lista é fechada para
+# um nome inventado não levar a instalar um pacote qualquer.
+KNOWN_MODULES = {
+    "pygame": "pygame", "numpy": "numpy", "requests": "requests",
+    "PIL": "pillow", "pandas": "pandas", "matplotlib": "matplotlib",
+    "colorama": "colorama", "pyglet": "pyglet", "arcade": "arcade",
+}
+# No teste não há ninguém a escrever: o input() recebe respostas simuladas.
+# O Python carrega este ficheiro sozinho, antes do programa.
+SIMULATED_INPUT = '''import builtins, os, re, sys
+
+_asked = 0
+
+def _input(prompt=""):
+    global _asked
+    _asked += 1
+    if _asked > 120:
+        print("\\n[Teste parado após 120 respostas simuladas, sem erros]")
+        sys.stdout.flush()
+        os._exit(0)
+    text = str(prompt).lower()
+    again = re.search(r"\\(s/n\\)|\\(y/n\\)|novamente|outra vez|again", text)
+    answer = "n" if again else str((_asked - 1) % 100 + 1)
+    print(f"{prompt}{answer}  [resposta simulada]")
+    return answer
+
+builtins.input = _input
+'''
+_USES_INPUT = re.compile(rb"\binput\s*\(")
+
+_MISSING = re.compile(r"No module named '([A-Za-z0-9_]+)")
+
+BUILD_TIMEOUT_SECONDS = 600
+DOCKER_START_SECONDS = 180
 
 MAX_FILE_BYTES = 1_000_000
 MAX_PROJECT_BYTES = 20_000_000
@@ -140,6 +179,47 @@ def default_runner(command: list[str], data: bytes, timeout: int):
     )
 
 
+def docker_desktop() -> Path | None:
+    """
+    O programa (ou atalho) do Docker Desktop no Windows. A instalação pode
+    ser para todos os utilizadores, só para um, ou noutra pasta.
+    """
+
+    if os.name != "nt":
+        return None
+
+    env = os.environ.get
+    candidates = []
+
+    for variable, rest in (
+        ("ProgramFiles", "Docker/Docker"),
+        ("ProgramW6432", "Docker/Docker"),
+        ("LOCALAPPDATA", "Programs/DockerDesktop"),
+        ("LOCALAPPDATA", "Programs/Docker/Docker"),
+        ("LOCALAPPDATA", "Docker"),
+    ):
+        if env(variable):
+            candidates.append(Path(env(variable)) / rest / "Docker Desktop.exe")
+
+    # A partir do comando: <instalação>/resources/bin/docker.exe
+    command = shutil.which("docker")
+
+    if command:
+        parents = Path(command).resolve().parents
+        candidates += [folder / "Docker Desktop.exe" for folder in parents[:3]]
+
+    # Por fim, o atalho do menu Iniciar
+    for variable in ("ProgramData", "APPDATA"):
+        if env(variable):
+            menu = Path(env(variable)) / "Microsoft/Windows/Start Menu/Programs"
+            candidates += [
+                menu / "Docker Desktop.lnk",
+                menu / "Docker/Docker Desktop.lnk",
+            ]
+
+    return next((path for path in candidates if path.is_file()), None)
+
+
 class SandboxTool(BaseTool):
 
     name = "run_code"
@@ -147,7 +227,11 @@ class SandboxTool(BaseTool):
     description = (
         "Executa código Python ou JavaScript num ambiente isolado e sem "
         "Internet, e devolve a saída e os erros. Usa para correr ou testar "
-        "código. Se falhar, corrige o código e volta a executar."
+        "código. Se falhar, corrige o código e volta a executar. Indica em "
+        "packages as bibliotecas externas. Não há ecrã nem teclado: um jogo "
+        "tem de terminar sozinho no teste, após alguns fotogramas. O "
+        "input() recebe respostas automáticas, por isso podes testar jogos "
+        "de texto com action=run."
     )
 
     parameters = {
@@ -195,6 +279,10 @@ class SandboxTool(BaseTool):
         self._runner = runner or default_runner
         self._projects_dir = projects_dir
         self._allow_install = allow_install
+        # Pedido à espera de autorização
+        self.pending: dict | None = None
+        # "Sim, sempre": vale só até o JARVIS ser fechado
+        self.always: set[str] = set()
 
     # Só o Agent a chama
     def can_handle(self, message: str) -> bool:
@@ -204,7 +292,102 @@ class SandboxTool(BaseTool):
     # EXECUÇÃO
     # =====================================================
 
-    def execute(self, arguments):
+    def execute(self, arguments, granted=frozenset()):
+        try:
+            try:
+                return self._execute(arguments, granted)
+
+            except NeedsPermission as need:
+                if need.remember not in self.always:
+                    raise
+
+                need.fix()
+
+                return self._execute(arguments, granted)
+
+        except NeedsPermission as need:
+            self.pending = {
+                "name": "run_code",
+                "question": need.question,
+                "fix": need.fix,
+                "arguments": dict(need.arguments or arguments),
+                "remember": need.remember,
+                "options": [
+                    {"label": "Sim, avançar", "reply": "sim"},
+                    *(
+                        [{"label": "Sim, sempre (até fechar o JARVIS)",
+                          "reply": "sim, sempre"}]
+                        if need.remember else []
+                    ),
+                    *need.options,
+                    {"label": "Não", "reply": "não"},
+                ],
+                "granted": granted | ({need.grant} if need.grant else set()),
+                "time": time.monotonic(),
+            }
+
+            return need.question
+
+    def take_pending(self) -> dict | None:
+        pending, self.pending = self.pending, None
+
+        if pending and time.monotonic() - pending["time"] <= 600:
+            return pending
+
+        return None
+
+    def run_confirmed(self, pending: dict, always: bool = False) -> str:
+        if always and pending["remember"]:
+            self.always.add(pending["remember"])
+
+        if pending["fix"]:
+            pending["fix"]()
+
+        return self.execute(pending["arguments"], pending["granted"])
+
+    # -----------------------------------------------------
+    # RESOLVER PROBLEMAS (só depois de autorizado)
+    # -----------------------------------------------------
+
+    def _start_docker(self):
+        program = docker_desktop()
+
+        if program is None:
+            raise SandboxError("Não encontrei o Docker Desktop.")
+
+        os.startfile(program)
+        deadline = time.monotonic() + DOCKER_START_SECONDS
+
+        while time.monotonic() < deadline:
+            code, _, _ = self._runner(["docker", "info"], b"", 20)
+
+            if code == 0:
+                return
+
+            time.sleep(3)
+
+        raise SandboxError(
+            "O Docker Desktop abriu mas ainda não respondeu. Tenta daqui "
+            "a pouco."
+        )
+
+    def _prepare_image(self, language: str):
+        if language == "python":
+            folder = Path(__file__).resolve().parents[3] / "sandbox"
+            command = ["docker", "build", "-t", IMAGES[language], str(folder)]
+        else:
+            command = ["docker", "pull", IMAGES[language]]
+
+        code, output, timed_out = self._runner(
+            command, b"", BUILD_TIMEOUT_SECONDS
+        )
+
+        if code != 0 or timed_out:
+            raise SandboxError(
+                f"Não consegui preparar a imagem:\n{output[-500:]}"
+            )
+
+    def _execute(self, arguments, granted):
         if not isinstance(arguments, Mapping):
             raise SandboxError("Falta indicar o código ou o projeto.")
 
@@ -217,9 +400,30 @@ class SandboxTool(BaseTool):
         if language not in IMAGES:
             raise SandboxError("Só sei executar python ou javascript.")
 
-        packages = self._packages(arguments.get("packages"), language)
+        packages = self._packages(
+            arguments.get("packages"), language, "install" in granted
+        )
+
+        # "test" sem testes (um jogo, um script) é executar: o pytest não
+        # encontraria nada e ainda bloqueia o input()
+        code = arguments.get("code")
+
+        if (
+            action == "test" and language == "python"
+            and isinstance(code, str) and not arguments.get("project")
+            and not re.search(r"(?m)^\s*(def test_|class Test)", code)
+        ):
+            action = "run"
 
         files, entry = self._files(arguments, action, language)
+
+        if (
+            action == "run" and language == "python"
+            and any(_USES_INPUT.search(data) for data in files.values())
+        ):
+            files.setdefault(
+                "sitecustomize.py", SIMULATED_INPUT.encode("utf-8")
+            )
         command = self._command(action, language, entry)
         archive = self._archive(files)
 
@@ -230,11 +434,37 @@ class SandboxTool(BaseTool):
                 volume = f"jarvis-deps-{uuid.uuid4().hex[:12]}"
                 self._install(packages, volume)
 
-            return self._run(language, command, archive, volume)
+            result = self._run(language, command, archive, volume)
+            self._offer_missing(result, arguments, language, packages)
+
+            return result
 
         finally:
             if volume:
                 self._runner(["docker", "volume", "rm", "-f", volume], b"", 30)
+
+    def _offer_missing(self, result, arguments, language, packages):
+        found = _MISSING.search(result)
+
+        if language != "python" or not found or result.startswith("SUCESSO"):
+            return
+
+        package = KNOWN_MODULES.get(found.group(1))
+
+        # Já se tentou instalar: não se volta a perguntar o mesmo
+        if package is None or package in packages:
+            return
+
+        raise NeedsPermission(
+            f"Falta a biblioteca **{package}** para testar o código. Posso "
+            "instalá-la da Internet, só para este teste?",
+            grant="install",
+            arguments={**arguments, "packages": [*packages, package]},
+            options=[(
+                "Fazer sem bibliotecas externas",
+                "Não instales. Faz o mesmo só com a biblioteca padrão.",
+            )],
+        )
 
     def _base_command(self, memory: str, tmp_size: str) -> list[str]:
         return [
@@ -289,6 +519,9 @@ class SandboxTool(BaseTool):
             "--workdir", "/work",
             "--env", "PYTHONPATH=/work:/deps",
             "--env", "PYTHONDONTWRITEBYTECODE=1",
+            # Permite testar jogos sem ecrã nem som
+            "--env", "SDL_VIDEODRIVER=dummy",
+            "--env", "SDL_AUDIODRIVER=dummy",
         ]
 
         if volume:
@@ -325,8 +558,7 @@ class SandboxTool(BaseTool):
 
         return f"{header}\n{output}"
 
-    @staticmethod
-    def _check_docker(code: int, output: str):
+    def _check_docker(self, code: int, output: str):
         """Distingue um problema do Docker de um erro no código."""
 
         lower = output.lower()
@@ -336,14 +568,33 @@ class SandboxTool(BaseTool):
             or "error during connect" in lower
             or "failed to connect to the docker api" in lower
         ):
-            raise SandboxError(
-                "O Docker não está a correr. Abre o Docker Desktop."
+            if docker_desktop() is None:
+                raise SandboxError(
+                    "O Docker não está a correr e não encontrei o Docker "
+                    "Desktop para o abrir. Abre-o à mão e pede outra vez."
+                )
+
+            raise NeedsPermission(
+                "O Docker não está a correr. Posso abrir o Docker Desktop "
+                "e continuar?",
+                fix=self._start_docker,
+                remember="docker",
+                options=[(
+                    "Não testar, mostra só o código",
+                    "Não abras o Docker. Mostra só o código, sem testar.",
+                )],
             )
 
         if code == 125:
             if "no such image" in lower:
-                raise SandboxError(
-                    "Falta a imagem da sandbox. Vê backend/sandbox/Dockerfile."
+                language = (
+                    "javascript" if IMAGES["javascript"] in lower else "python"
+                )
+
+                raise NeedsPermission(
+                    "Falta preparar a imagem da sandbox (descarrega da "
+                    "Internet e pode demorar uns minutos). Posso fazê-lo?",
+                    fix=lambda: self._prepare_image(language),
                 )
 
             raise SandboxError(f"Erro do Docker:\n{output[-500:]}")
@@ -352,7 +603,7 @@ class SandboxTool(BaseTool):
     # ENTRADAS
     # =====================================================
 
-    def _packages(self, value, language) -> list[str]:
+    def _packages(self, value, language, granted=False) -> list[str]:
         if not value:
             return []
 
@@ -373,18 +624,19 @@ class SandboxTool(BaseTool):
             else read_setting("SANDBOX_ALLOW_INSTALL") == "1"
         )
 
-        if not allowed:
-            raise SandboxError(
-                "Instalar pacotes está desligado (precisa de rede). "
-                "Para permitir, põe SANDBOX_ALLOW_INSTALL=1 no .env."
-            )
-
         if len(packages) > MAX_PACKAGES:
             raise SandboxError(f"No máximo {MAX_PACKAGES} pacotes.")
 
         for package in packages:
             if not _PACKAGE.match(package):
                 raise SandboxError(f"Nome de pacote não aceite: {package}")
+
+        if not (allowed or granted):
+            raise NeedsPermission(
+                "Para testar preciso de instalar da Internet, só para este "
+                f"teste: **{', '.join(packages)}**. Posso avançar?",
+                grant="install",
+            )
 
         return packages
 

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>JARVIS</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; gap: 12px;
+         padding: 24px; box-sizing: border-box; text-align: center;
+         background: #050b16; color: #dbeafe; font: 15px system-ui, sans-serif; }
+  h1 { margin: 0; font-size: 18px; letter-spacing: .2em; }
+  button { padding: 9px 14px; border: 1px solid #22d3ee; border-radius: 8px;
+           background: transparent; color: #dbeafe; font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>JARVIS</h1>
+<p id="text" role="status">A arrancar os serviços…</p>
+<button id="retry" hidden>Tentar novamente</button>
+<button id="open" hidden>Abrir mesmo assim</button>
+<button id="logs" hidden>Ver os registos</button>
+<script>
+  const state = JSON.parse(new URLSearchParams(location.search).get("state"));
+  const show = (id) => {
+    const button = document.getElementById(id);
+    button.hidden = false;
+    button.onclick = () => window.jarvisDesktop.status(id);
+  };
+
+  if (state.failed.length) {
+    document.getElementById("text").textContent =
+      "Não responde: " + state.failed.join(", ");
+    show("retry");
+    show("logs");
+    if (state.canOpen) show("open");
+  }
+</script>
+</body>
+</html>

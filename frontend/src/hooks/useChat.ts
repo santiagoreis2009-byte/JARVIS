@@ -195,6 +195,7 @@ export function useChat() {
             patch((message) => ({
               ...message,
               text: event.response,
+              choices: event.options,
               pending: false,
               durationMs: Date.now() - started,
             }));
