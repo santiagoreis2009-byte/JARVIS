@@ -18,6 +18,13 @@ from app.memory.instructions import (
 # Linha que o chat junta à mensagem quando há um anexo
 _ATTACHMENT = re.compile(r"\[Ficheiro anexado: (.+)\]")
 
+# Máximo de anexos por mensagem (igual ao do ChatInput.tsx)
+MAX_ATTACHMENTS = 5
+
+# Texto total dos anexos enviado ao modelo, repartido entre eles
+# (o contexto é pequeno: ver NUM_CTX em llm/ollama.py)
+ATTACHMENT_CHARS = 9000
+
 # Ferramentas de perceção: demoram, por isso correm fora do ciclo principal
 PERCEPTION_TOOLS = {"screen_analyze"}
 
@@ -787,25 +794,61 @@ class Agent:
             if not names:
                 continue
 
+            # Sem repetidos, pela ordem em que foram anexados
+            names = list(dict.fromkeys(name.strip() for name in names))
+            ignored = names[MAX_ATTACHMENTS:]
+            names = names[:MAX_ATTACHMENTS]
+
+            share = ATTACHMENT_CHARS // len(names)
             blocks = []
 
-            for name in names[-2:]:
+            for name in names:
 
                 result, ok = self._execute_tool(
                     "document",
-                    {"action": "read", "name": name.strip()}
+                    {"action": "read", "name": name}
                 )
+
+                if ok:
+                    result = self._shorten_attachment(result, share)
 
                 blocks.append(result)
 
+            notice = ""
+
+            if ignored:
+
+                notice = (
+                    f"Só podes analisar {MAX_ATTACHMENTS} anexos por "
+                    "mensagem. Começa a resposta por avisar que estes "
+                    f"ficheiros NÃO foram lidos: {', '.join(ignored)}.\n\n"
+                )
+
             return (
                 "O utilizador anexou ficheiros. O conteúdo está abaixo: "
-                "responde com base nele e nunca digas que não tens acesso. "
-                "Se houver mais partes, lê-as com a ferramenta document.\n\n"
+                "responde com base em todos e nunca digas que não tens "
+                "acesso. Se houver mais partes ou texto cortado, lê com a "
+                "ferramenta document.\n\n"
+                + notice
                 + "\n\n".join(blocks)
             )
 
         return ""
+
+    @staticmethod
+    def _shorten_attachment(result: str, limit: int) -> str:
+
+        """Corta o texto de um anexo, mantendo o cabeçalho."""
+
+        header, separator, text = result.partition("\n\n")
+
+        if len(text) <= limit:
+            return result
+
+        return (
+            header + separator + text[:limit]
+            + "\n[...texto cortado: lê a parte 1 com a ferramenta document]"
+        )
 
     def _memories(self) -> list:
 

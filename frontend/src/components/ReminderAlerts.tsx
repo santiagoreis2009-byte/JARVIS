@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { API_URL } from "../services/api";
+import { getSettings } from "../settings";
 import "./ReminderAlerts.css";
 
 type Reminder = {
@@ -47,7 +48,11 @@ export default function ReminderAlerts() {
   }
 
   useEffect(() => {
-    if ("Notification" in window && Notification.permission === "default") {
+    if (
+      getSettings().notifications &&
+      "Notification" in window &&
+      Notification.permission === "default"
+    ) {
       void Notification.requestPermission();
     }
 
@@ -67,7 +72,11 @@ export default function ReminderAlerts() {
           if (notified.current.has(item.id)) continue;
           notified.current.add(item.id);
 
-          if ("Notification" in window && Notification.permission === "granted") {
+          if (
+            getSettings().notifications &&
+            "Notification" in window &&
+            Notification.permission === "granted"
+          ) {
             new Notification("JARVIS: lembrete", { body: item.text });
           }
         }

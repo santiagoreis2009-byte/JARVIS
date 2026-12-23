@@ -49,7 +49,7 @@ export type OrbState =
   | "offline";
 
 // Vista principal da aplicação
-export type View = "chat" | "memory" | "history" | "knowledge";
+export type View = "chat" | "memory" | "history" | "knowledge" | "settings";
 
 // Uma memória guardada (SQLite)
 export type MemoryItem = {

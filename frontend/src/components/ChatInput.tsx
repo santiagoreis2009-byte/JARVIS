@@ -3,6 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { uploadFile } from "../services/files";
 import type { Draft } from "../types";
 
+// Igual a MAX_ATTACHMENTS no agent.py
+const MAX_ATTACHMENTS = 5;
+
 type ChatInputProps = {
   onSend: (text: string) => void;
   disabled: boolean;
@@ -24,14 +27,34 @@ function ChatInput({ onSend, onStop, disabled, draft }: ChatInputProps) {
     setUploading(true);
     setError("");
 
+    // Só os envios com sucesso ocupam um lugar
+    let free = MAX_ATTACHMENTS - files.length;
+    const failed: string[] = [];
+    const ignored: string[] = [];
+
     for (const file of Array.from(list)) {
+      if (free <= 0) {
+        ignored.push(file.name);
+        continue;
+      }
+
       try {
         const name = await uploadFile(file);
         setFiles((current) => [...current, name]);
+        free -= 1;
       } catch (problem) {
-        setError(`${file.name}: ${(problem as Error).message}`);
+        failed.push(`${file.name}: ${(problem as Error).message}`);
       }
     }
+
+    if (ignored.length) {
+      failed.push(
+        `Máximo de ${MAX_ATTACHMENTS} anexos. Ficaram de fora: ` +
+          ignored.join(", "),
+      );
+    }
+
+    setError(failed.join(" · "));
 
     setUploading(false);
   }
@@ -45,20 +68,6 @@ function ChatInput({ onSend, onStop, disabled, draft }: ChatInputProps) {
       input.setSelectionRange(input.value.length, input.value.length);
     }
   }, [disabled]);
-
-  // Ctrl + L salta para o campo de escrita
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.ctrlKey && event.key.toLowerCase() === "l") {
-        event.preventDefault();
-        inputRef.current?.focus();
-      }
-    }
-
-    window.addEventListener("keydown", onKey);
-
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
 
   // O campo cresce com o texto (o CSS limita a altura)
   useEffect(() => {
@@ -97,7 +106,10 @@ function ChatInput({ onSend, onStop, disabled, draft }: ChatInputProps) {
         <button
           key={name}
           className="composer-file"
-          onClick={() => setFiles(files.filter((n) => n !== name))}
+          onClick={() => {
+            setFiles(files.filter((n) => n !== name));
+            setError("");
+          }}
           title="Retirar da mensagem"
         >
           {name} ✕
@@ -187,7 +199,7 @@ function ChatInput({ onSend, onStop, disabled, draft }: ChatInputProps) {
         {error ||
           (uploading
             ? "A carregar o ficheiro..."
-            : "Enter envia · Shift+Enter nova linha · Ctrl+L foca")}
+            : "Enter envia · Shift+Enter nova linha")}
       </p>
     </div>
   );

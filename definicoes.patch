@@ -1,0 +1,1259 @@
+diff --git a/.gitignore b/.gitignore
+index 59da547..739fa6c 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -16,3 +16,4 @@ backend/sandbox_projects/*
+ backend/documents/*
+ !backend/documents/LEIA-ME.md
+ backend/apps.json
++backend/model.txt
+diff --git a/backend/app/api/settings.py b/backend/app/api/settings.py
+new file mode 100644
+index 0000000..5e020b9
+--- /dev/null
++++ b/backend/app/api/settings.py
+@@ -0,0 +1,105 @@
++"""
++Definições que dependem do computador: modelo de IA e arranque com o
++Windows. As preferências do ecrã ficam no browser.
++"""
++
++import os
++import sys
++from pathlib import Path
++
++from fastapi import APIRouter, Header, HTTPException
++from pydantic import BaseModel
++
++from app.llm import ollama
++
++router = APIRouter()
++
++ROOT = Path(__file__).resolve().parents[3]
++
++
++class SettingsUpdate(BaseModel):
++    model: str | None = None
++    autostart: bool | None = None
++
++
++def startup_file() -> Path | None:
++    appdata = os.environ.get("APPDATA")
++
++    if os.name != "nt" or not appdata:
++        return None
++
++    return (
++        Path(appdata)
++        / "Microsoft/Windows/Start Menu/Programs/Startup/JARVIS.bat"
++    )
++
++
++def startup_script(root: Path, python: str) -> str:
++    def quoted(value) -> str:
++        return '"' + str(value).replace("%", "%%") + '"'
++
++    lines = [
++        "@echo off",
++        "chcp 65001 >nul",
++        f"cd /d {quoted(root / 'backend')}",
++        f'start "JARVIS backend" /min {quoted(python)} '
++        "-m uvicorn app.main:app --port 8000",
++        f"cd /d {quoted(root / 'frontend')}",
++        'start "JARVIS frontend" /min cmd /c '
++        '"npm run dev -- --port 5173 --strictPort --open"',
++    ]
++
++    return "\r\n".join(lines) + "\r\n"
++
++
++async def _installed() -> list[str]:
++    try:
++        response = await ollama.AsyncClient(timeout=3).list()
++    except Exception:  # noqa: BLE001 - Ollama desligado
++        return []
++
++    return sorted(ollama._installed_models(response))
++
++
++async def _current() -> dict:
++    path = startup_file()
++
++    return {
++        "model": ollama.MODEL,
++        "models": await _installed(),
++        "autostart": bool(path and path.exists()),
++        "autostartSupported": path is not None,
++    }
++
++
++@router.get("/settings")
++async def read_settings():
++    return await _current()
++
++
++@router.put("/settings")
++async def update_settings(
++    changes: SettingsUpdate,
++    # Este cabeçalho impede que outros sites mudem as definições
++    x_jarvis: str = Header(...),
++):
++    if changes.model is not None:
++        if changes.model not in await _installed():
++            raise HTTPException(422, "Esse modelo não está no Ollama.")
++
++        ollama.set_model(changes.model)
++
++    if changes.autostart is not None:
++        path = startup_file()
++
++        if path is None:
++            raise HTTPException(422, "Só está disponível no Windows.")
++
++        if changes.autostart:
++            path.write_bytes(
++                startup_script(ROOT, sys.executable).encode("utf-8")
++            )
++        else:
++            path.unlink(missing_ok=True)
++
++    return await _current()
+diff --git a/backend/app/llm/ollama.py b/backend/app/llm/ollama.py
+index b146c67..3f65d58 100644
+--- a/backend/app/llm/ollama.py
++++ b/backend/app/llm/ollama.py
+@@ -1,6 +1,7 @@
+ import asyncio
+ import re
+ from collections.abc import AsyncIterator
++from pathlib import Path
+ 
+ import httpx
+ from ollama import AsyncClient, ResponseError
+@@ -16,7 +17,15 @@ from app.llm.base import BaseLLM, LLMError
+ # Variante "instruct": não raciocina, por isso não deixa o
+ # raciocínio vazar para a resposta. Se quiseres voltar ao modelo
+ # anterior, troca por "qwen3:4b".
+-MODEL = "qwen3:4b-instruct"
++DEFAULT_MODEL = "qwen3:4b-instruct"
++
++# O modelo escolhido nas Definições fica neste ficheiro
++MODEL_FILE = Path(__file__).resolve().parents[2] / "model.txt"
++
++try:
++    MODEL = MODEL_FILE.read_text(encoding="utf-8").strip() or DEFAULT_MODEL
++except OSError:
++    MODEL = DEFAULT_MODEL
+ 
+ # Tamanho do contexto. Tem de chegar para: system prompt + schemas
+ # das ferramentas + instruções permanentes + conversa + resposta.
+@@ -42,7 +51,25 @@ OPTIONS = {
+ 
+ # Só os modelos que raciocinam precisam de think=False.
+ # Os "instruct" não raciocinam e podem rejeitar o parâmetro.
+-EXTRA = {} if "instruct" in MODEL else {"think": False}
++def _extra(model: str) -> dict:
++
++    thinks = model.startswith(("qwen3", "deepseek-r1"))
++
++    return {"think": False} if thinks and "instruct" not in model else {}
++
++
++EXTRA = _extra(MODEL)
++
++
++def set_model(model: str) -> None:
++
++    """Muda o modelo sem reiniciar o backend."""
++
++    global MODEL, EXTRA
++
++    MODEL_FILE.write_text(model, encoding="utf-8")
++
++    MODEL, EXTRA = model, _extra(model)
+ 
+ 
+ def _clean(text: str) -> str:
+@@ -132,7 +159,10 @@ class OllamaLLM(BaseLLM):
+             host="http://127.0.0.1:11434"
+         )
+ 
+-        self.model = MODEL
++
++    @property
++    def model(self) -> str:
++        return MODEL
+ 
+     def _build_messages(self, messages: list) -> list:
+ 
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 194fb27..8bb6775 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -6,6 +6,7 @@ from app.api.chat import router as chat_router
+ from app.knowledge.api import router as knowledge_router
+ from app.api.reminders import router as reminders_router
+ from app.api.files import router as files_router
++from app.api.settings import router as settings_router
+ 
+ # A perceção é opcional: se falhar ao carregar, o resto do JARVIS
+ # continua a funcionar.
+@@ -30,6 +31,7 @@ app.include_router(voice_router)
+ app.include_router(knowledge_router)
+ app.include_router(reminders_router, prefix="/api")
+ app.include_router(files_router, prefix="/api")
++app.include_router(settings_router, prefix="/api")
+ 
+ if perception_router is not None:
+     app.include_router(perception_router, prefix="/api")
+diff --git a/frontend/src/components/Background.tsx b/frontend/src/components/Background.tsx
+index 3d4fe18..4652149 100644
+--- a/frontend/src/components/Background.tsx
++++ b/frontend/src/components/Background.tsx
+@@ -1,5 +1,6 @@
+ import { useEffect, useRef } from "react";
+ 
++import { getSettings } from "../settings";
+ import type { OrbState } from "../types";
+ 
+ type BackgroundProps = {
+@@ -44,9 +45,9 @@ function Background({ state }: BackgroundProps) {
+ 
+     if (!ctx) return;
+ 
+-    const reduceMotion = window.matchMedia(
+-      "(prefers-reduced-motion: reduce)",
+-    ).matches;
++    const reduceMotion =
++      getSettings().animations === "reduced" ||
++      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+ 
+     let width = 0;
+     let height = 0;
+diff --git a/frontend/src/components/ChatInput.tsx b/frontend/src/components/ChatInput.tsx
+index be929e5..d5d3d03 100644
+--- a/frontend/src/components/ChatInput.tsx
++++ b/frontend/src/components/ChatInput.tsx
+@@ -46,20 +46,6 @@ function ChatInput({ onSend, onStop, disabled, draft }: ChatInputProps) {
+     }
+   }, [disabled]);
+ 
+-  // Ctrl + L salta para o campo de escrita
+-  useEffect(() => {
+-    function onKey(event: KeyboardEvent) {
+-      if (event.ctrlKey && event.key.toLowerCase() === "l") {
+-        event.preventDefault();
+-        inputRef.current?.focus();
+-      }
+-    }
+-
+-    window.addEventListener("keydown", onKey);
+-
+-    return () => window.removeEventListener("keydown", onKey);
+-  }, []);
+-
+   // O campo cresce com o texto (o CSS limita a altura)
+   useEffect(() => {
+     const input = inputRef.current;
+@@ -187,7 +173,7 @@ function ChatInput({ onSend, onStop, disabled, draft }: ChatInputProps) {
+         {error ||
+           (uploading
+             ? "A carregar o ficheiro..."
+-            : "Enter envia · Shift+Enter nova linha · Ctrl+L foca")}
++            : "Enter envia · Shift+Enter nova linha")}
+       </p>
+     </div>
+   );
+diff --git a/frontend/src/components/MiniMode.css b/frontend/src/components/MiniMode.css
+new file mode 100644
+index 0000000..9cff7f2
+--- /dev/null
++++ b/frontend/src/components/MiniMode.css
+@@ -0,0 +1,75 @@
++/* A orbe fica à esquerda: a voz já ocupa o canto direito */
++.mini-orb {
++  position: fixed;
++  left: 20px;
++  bottom: 20px;
++  z-index: 40;
++  width: 58px;
++  height: 58px;
++  border: 1px solid var(--border-strong);
++  border-radius: 50%;
++  background: radial-gradient(circle at 35% 30%, #7df3ff, #0a4a8a 55%, #050b16);
++  box-shadow: 0 0 24px rgba(0, 229, 255, 0.4);
++  cursor: pointer;
++}
++
++.mini-orb.thinking,
++.mini-orb.responding,
++.mini-orb.speaking,
++.mini-orb.listening {
++  animation: breathe 1.2s ease-in-out infinite;
++}
++
++.mini-orb.offline {
++  filter: grayscale(1);
++}
++
++.mini-panel {
++  position: fixed;
++  left: 20px;
++  bottom: 90px;
++  z-index: 40;
++  width: min(420px, calc(100vw - 40px));
++  height: min(600px, calc(100vh - 190px));
++  display: flex;
++  flex-direction: column;
++  overflow: hidden;
++  border: 1px solid var(--border-strong);
++  border-radius: 14px;
++  background: rgba(5, 10, 20, 0.97);
++}
++
++.mini-panel[hidden] {
++  display: none;
++}
++
++.mini-head {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  padding: 10px 12px;
++  border-bottom: 1px solid var(--border);
++  font-family: var(--mono);
++  letter-spacing: 0.2em;
++}
++
++.mini-head span {
++  flex: 1;
++}
++
++.mini-panel .chat-window {
++  padding: 14px;
++}
++
++.mini-panel .composer-label,
++.mini-panel .composer-hint:empty {
++  display: none;
++}
++
++.mini-empty {
++  flex: 1;
++  margin: auto;
++  padding: 24px;
++  text-align: center;
++  color: var(--text-muted);
++}
+diff --git a/frontend/src/components/MiniMode.tsx b/frontend/src/components/MiniMode.tsx
+new file mode 100644
+index 0000000..c82359f
+--- /dev/null
++++ b/frontend/src/components/MiniMode.tsx
+@@ -0,0 +1,57 @@
++import { useEffect, useState, type ReactNode } from "react";
++
++import "./MiniMode.css";
++import type { OrbState } from "../types";
++
++type MiniModeProps = {
++  state: OrbState;
++  onExpand: () => void;
++  children: ReactNode;
++};
++
++// Orbe sempre visível + painel compacto. O painel só se esconde (não é
++// desmontado), por isso o texto escrito e os anexos não se perdem.
++function MiniMode({ state, onExpand, children }: MiniModeProps) {
++  const [open, setOpen] = useState(false);
++
++  useEffect(() => {
++    const onKey = (event: KeyboardEvent) => {
++      if (event.key === "Escape") setOpen(false);
++    };
++
++    window.addEventListener("keydown", onKey);
++
++    return () => window.removeEventListener("keydown", onKey);
++  }, []);
++
++  return (
++    <>
++      <div className="mini-panel" hidden={!open}>
++        <div className="mini-head">
++          <span>JARVIS</span>
++          <button type="button" className="memory-btn" onClick={onExpand}>
++            Expandir
++          </button>
++          <button
++            type="button"
++            className="memory-btn"
++            onClick={() => setOpen(false)}
++          >
++            Fechar
++          </button>
++        </div>
++        {children}
++      </div>
++
++      <button
++        type="button"
++        className={`mini-orb ${state}`}
++        aria-expanded={open}
++        aria-label={open ? "Fechar o painel" : "Abrir o painel do JARVIS"}
++        onClick={() => setOpen((value) => !value)}
++      />
++    </>
++  );
++}
++
++export default MiniMode;
+diff --git a/frontend/src/components/ReminderAlerts.tsx b/frontend/src/components/ReminderAlerts.tsx
+index 5fa5ca3..7a21d0b 100644
+--- a/frontend/src/components/ReminderAlerts.tsx
++++ b/frontend/src/components/ReminderAlerts.tsx
+@@ -1,5 +1,6 @@
+ import { useEffect, useRef, useState } from "react";
+ import { API_URL } from "../services/api";
++import { getSettings } from "../settings";
+ import "./ReminderAlerts.css";
+ 
+ type Reminder = {
+@@ -47,7 +48,11 @@ export default function ReminderAlerts() {
+   }
+ 
+   useEffect(() => {
+-    if ("Notification" in window && Notification.permission === "default") {
++    if (
++      getSettings().notifications &&
++      "Notification" in window &&
++      Notification.permission === "default"
++    ) {
+       void Notification.requestPermission();
+     }
+ 
+@@ -67,7 +72,11 @@ export default function ReminderAlerts() {
+           if (notified.current.has(item.id)) continue;
+           notified.current.add(item.id);
+ 
+-          if ("Notification" in window && Notification.permission === "granted") {
++          if (
++            getSettings().notifications &&
++            "Notification" in window &&
++            Notification.permission === "granted"
++          ) {
+             new Notification("JARVIS: lembrete", { body: item.text });
+           }
+         }
+diff --git a/frontend/src/components/SettingsPanel.css b/frontend/src/components/SettingsPanel.css
+new file mode 100644
+index 0000000..e444ff1
+--- /dev/null
++++ b/frontend/src/components/SettingsPanel.css
+@@ -0,0 +1,40 @@
++.settings-group {
++  flex-shrink: 0;
++  margin: 0;
++  padding: 8px 16px 12px;
++  border: 1px solid var(--border);
++  border-radius: 10px;
++}
++
++.settings-group legend {
++  padding: 0 6px;
++  font-family: var(--mono);
++  font-size: 10px;
++  letter-spacing: 0.24em;
++  text-transform: uppercase;
++  color: var(--text-muted);
++}
++
++.settings-row {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 16px;
++  padding: 7px 0;
++  font-size: 14px;
++  color-scheme: dark;
++}
++
++.settings-row select {
++  max-width: 55%;
++  padding: 5px 8px;
++  border: 1px solid var(--border);
++  border-radius: 6px;
++  background: #08101c;
++  color: var(--text);
++}
++
++/* Espaço para a voz flutuante não tapar as últimas opções */
++.memory-body:has(.settings-group) {
++  padding-bottom: 150px;
++}
+diff --git a/frontend/src/components/SettingsPanel.tsx b/frontend/src/components/SettingsPanel.tsx
+new file mode 100644
+index 0000000..6f28e92
+--- /dev/null
++++ b/frontend/src/components/SettingsPanel.tsx
+@@ -0,0 +1,243 @@
++import { useEffect, useState } from "react";
++
++import "./MemoryPanel.css";
++import "./SettingsPanel.css";
++import {
++  DEFAULT_SHORTCUTS,
++  SHORTCUT_LABELS,
++  comboFrom,
++  updateSettings,
++  useSettings,
++  type Settings,
++  type ShortcutId,
++} from "../settings";
++import {
++  fetchSystemSettings,
++  saveSystemSettings,
++  type SystemSettings,
++} from "../services/settings";
++import { describeFailure } from "../utils/errors";
++
++function SettingsPanel() {
++  const settings = useSettings();
++  const [system, setSystem] = useState<SystemSettings | null>(null);
++  const [error, setError] = useState("");
++  const [recording, setRecording] = useState<ShortcutId | null>(null);
++
++  useEffect(() => {
++    fetchSystemSettings()
++      .then(setSystem)
++      .catch((reason: unknown) => setError(describeFailure(reason)));
++  }, []);
++
++  async function change(changes: { model?: string; autostart?: boolean }) {
++    setError("");
++
++    try {
++      setSystem(await saveSystemSettings(changes));
++    } catch (reason) {
++      setError(describeFailure(reason));
++    }
++  }
++
++  async function setNotifications(on: boolean) {
++    updateSettings({ notifications: on });
++
++    if (on && "Notification" in window) {
++      if ((await Notification.requestPermission()) === "denied") {
++        setError("O browser está a bloquear as notificações deste site.");
++      }
++    }
++  }
++
++  function record(id: ShortcutId, event: React.KeyboardEvent) {
++    if (event.key === "Tab") return;
++
++    event.preventDefault();
++    event.stopPropagation();
++
++    if (event.key === "Escape") {
++      setRecording(null);
++      return;
++    }
++
++    const combo = comboFrom(event.nativeEvent);
++
++    if (!combo) return;
++
++    const taken = Object.entries(settings.shortcuts).find(
++      ([other, value]) => other !== id && value === combo,
++    );
++
++    if (taken) {
++      setError(
++        `${combo} já é usado em "${SHORTCUT_LABELS[taken[0] as ShortcutId]}".`,
++      );
++      return;
++    }
++
++    setError("");
++    setRecording(null);
++    updateSettings({ shortcuts: { ...settings.shortcuts, [id]: combo } });
++  }
++
++  function toggle(label: string, checked: boolean, set: (on: boolean) => void) {
++    return (
++      <label className="settings-row">
++        <span>{label}</span>
++        <input
++          type="checkbox"
++          checked={checked}
++          onChange={(event) => set(event.target.checked)}
++        />
++      </label>
++    );
++  }
++
++  function slider(label: string, key: "rate" | "volume", min: number) {
++    const max = key === "rate" ? 1.5 : 1;
++
++    return (
++      <label className="settings-row">
++        <span>
++          {label}:{" "}
++          {key === "rate"
++            ? `${settings.rate.toFixed(2)}×`
++            : `${Math.round(settings.volume * 100)}%`}
++        </span>
++        <input
++          type="range"
++          min={min}
++          max={max}
++          step={0.05}
++          value={settings[key]}
++          onChange={(event) =>
++            updateSettings({ [key]: Number(event.target.value) })
++          }
++        />
++      </label>
++    );
++  }
++
++  return (
++    <section className="memory-view">
++      <div className="memory-inner">
++        <div className="memory-head">
++          <h2 className="memory-title">Definições</h2>
++        </div>
++
++        {error && (
++          <p className="memory-alert" role="alert">
++            {error}
++          </p>
++        )}
++
++        <div className="memory-body">
++          <fieldset className="settings-group">
++            <legend>Sistema</legend>
++
++            <label className="settings-row">
++              <span>Modelo de IA</span>
++              <select
++                value={system?.model ?? ""}
++                disabled={!system?.models.length}
++                onChange={(event) => change({ model: event.target.value })}
++              >
++                {system && !system.models.includes(system.model) && (
++                  <option value={system.model}>{system.model}</option>
++                )}
++                {system?.models.map((model) => (
++                  <option key={model}>{model}</option>
++                ))}
++              </select>
++            </label>
++
++            <label className="settings-row">
++              <span>
++                Iniciar com o Windows
++                {system && !system.autostartSupported && " (só no Windows)"}
++              </span>
++              <input
++                type="checkbox"
++                checked={system?.autostart ?? false}
++                disabled={!system?.autostartSupported}
++                onChange={(event) =>
++                  change({ autostart: event.target.checked })
++                }
++              />
++            </label>
++          </fieldset>
++
++          <fieldset className="settings-group">
++            <legend>Voz</legend>
++            {toggle("Ler em voz alta as perguntas faladas", settings.speak, (speak) =>
++              updateSettings({ speak }),
++            )}
++            {slider("Volume", "volume", 0)}
++            {slider("Velocidade", "rate", 0.7)}
++          </fieldset>
++
++          <fieldset className="settings-group">
++            <legend>Aspeto e avisos</legend>
++            {toggle("Mostrar widgets", settings.widgets, (widgets) =>
++              updateSettings({ widgets }),
++            )}
++            <label className="settings-row">
++              <span>Animações</span>
++              <select
++                value={settings.animations}
++                onChange={(event) =>
++                  updateSettings({
++                    animations: event.target.value as Settings["animations"],
++                  })
++                }
++              >
++                <option value="full">Completas</option>
++                <option value="reduced">Reduzidas (fundo parado)</option>
++                <option value="off">Desligadas</option>
++              </select>
++            </label>
++            {toggle(
++              "Notificações de lembretes",
++              settings.notifications,
++              setNotifications,
++            )}
++          </fieldset>
++
++          <fieldset className="settings-group">
++            <legend>Atalhos</legend>
++            {(Object.keys(SHORTCUT_LABELS) as ShortcutId[]).map((id) => (
++              <div className="settings-row" key={id}>
++                <span>{SHORTCUT_LABELS[id]}</span>
++                <button
++                  type="button"
++                  className="memory-btn"
++                  onClick={() => setRecording(id)}
++                  onBlur={() => setRecording(null)}
++                  onKeyDown={
++                    recording === id ? (event) => record(id, event) : undefined
++                  }
++                >
++                  {recording === id
++                    ? "Carrega nas teclas…"
++                    : settings.shortcuts[id]}
++                </button>
++              </div>
++            ))}
++            <button
++              type="button"
++              className="ghost-button"
++              onClick={() =>
++                updateSettings({ shortcuts: { ...DEFAULT_SHORTCUTS } })
++              }
++            >
++              Repor atalhos
++            </button>
++          </fieldset>
++        </div>
++      </div>
++    </section>
++  );
++}
++
++export default SettingsPanel;
+diff --git a/frontend/src/components/Sidebar.tsx b/frontend/src/components/Sidebar.tsx
+index afbc69b..ab7e35e 100644
+--- a/frontend/src/components/Sidebar.tsx
++++ b/frontend/src/components/Sidebar.tsx
+@@ -177,7 +177,10 @@ function Sidebar({
+         {showWidgets ? "Ocultar widgets" : "Mostrar widgets"}
+       </button>
+ 
+-      <button className="side-item" disabled title="Ainda não disponível">
++      <button
++        className={`side-item${view === "settings" ? " active" : ""}`}
++        onClick={() => onViewChange("settings")}
++      >
+         <Icon>
+           <path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0" />
+           <circle cx="15" cy="6" r="2" />
+@@ -185,7 +188,6 @@ function Sidebar({
+           <circle cx="17" cy="18" r="2" />
+         </Icon>
+         Definições
+-        <span className="side-soon">breve</span>
+       </button>
+     </aside>
+   );
+diff --git a/frontend/src/components/VoiceDock.tsx b/frontend/src/components/VoiceDock.tsx
+index ce0bd3d..c5c7960 100644
+--- a/frontend/src/components/VoiceDock.tsx
++++ b/frontend/src/components/VoiceDock.tsx
+@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
+ import { useRecorder } from "../hooks/useRecorder";
+ import { useSpeaker, useVoices } from "../hooks/useSpeaker";
+ import { useVoiceFx } from "../hooks/useVoiceFx";
++import { updateSettings, useSettings } from "../settings";
+ import {
+   fetchTtsStatus,
+   fetchVoiceStatus,
+@@ -11,7 +12,6 @@ import type { TtsStatus, VoiceStatus } from "../services/voice";
+ import type { Message } from "../types";
+ import type { VoiceActivity } from "../voice/activity";
+ import {
+-  DEFAULT_RATE,
+   isNaturalVoice,
+   isSpeechSupported,
+   pickVoice,
+@@ -28,9 +28,7 @@ type VoiceDockProps = {
+   onActivity?: (activity: VoiceActivity) => void;
+ };
+ 
+-const SPEAK_KEY = "jarvis.voice.speak";
+ const VOICE_KEY = "jarvis.voice.uri";
+-const RATE_KEY = "jarvis.voice.rate";
+ 
+ const MIN_RATE = 0.7;
+ const MAX_RATE = 1.5;
+@@ -53,14 +51,6 @@ function writeStored(key: string, value: string) {
+   }
+ }
+ 
+-function readRate(): number {
+-  const saved = parseFloat(readStored(RATE_KEY) ?? "");
+-
+-  if (!Number.isFinite(saved)) return DEFAULT_RATE;
+-
+-  return Math.min(MAX_RATE, Math.max(MIN_RATE, saved));
+-}
+-
+ // pt-PT primeiro, depois as vozes naturais
+ function voiceRank(voice: SpeechSynthesisVoice): number {
+   const lang = voice.lang.toLowerCase().replace("_", "-");
+@@ -74,13 +64,10 @@ function VoiceDock({
+   onSend,
+   onActivity,
+ }: VoiceDockProps) {
+-  const [speakOn, setSpeakOn] = useState(
+-    () => readStored(SPEAK_KEY) !== "off",
+-  );
++  const { speak: speakOn, rate } = useSettings();
+   const [voiceURI, setVoiceURI] = useState(
+     () => readStored(VOICE_KEY) ?? "",
+   );
+-  const [rate, setRate] = useState(readRate);
+   const [open, setOpen] = useState(false);
+   const [backend, setBackend] = useState<VoiceStatus | null>(null);
+   const [tts, setTts] = useState<TtsStatus | null>(null);
+@@ -102,6 +89,13 @@ function VoiceDock({
+ 
+   const speaker = useSpeaker(messages, speakOn, voiceURI, rate, wasSpoken);
+ 
++  // Desligar nas Definições também cala o que está a ser dito
++  const stopCurrent = speaker.stop;
++
++  useEffect(() => {
++    if (!speakOn) stopCurrent();
++  }, [speakOn, stopCurrent]);
++
+   // Vê se o reconhecimento de voz está pronto. Enquanto não estiver
+   // (backend ainda a arrancar, modelo a carregar), volta a perguntar.
+   useEffect(() => {
+@@ -230,19 +224,11 @@ function VoiceDock({
+   }
+ 
+   function chooseRate(value: number) {
+-    setRate(value);
+-    writeStored(RATE_KEY, String(value));
++    updateSettings({ rate: value });
+   }
+ 
+   function toggleSpeak() {
+-    const next = !speakOn;
+-
+-    setSpeakOn(next);
+-    writeStored(SPEAK_KEY, next ? "on" : "off");
+-
+-    if (!next) {
+-      speaker.stop();
+-    }
++    updateSettings({ speak: !speakOn });
+   }
+ 
+   const micDisabled =
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 85ba29b..a512bb4 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -1244,3 +1244,15 @@ textarea.composer-input {
+   --amp: 1;
+   --speed: 0.5;
+ }
++
++.mini-toggle {
++  align-self: flex-end;
++  margin: 8px 28px 0 0;
++}
++
++html[data-motion="off"] *,
++html[data-motion="off"] *::before,
++html[data-motion="off"] *::after {
++  animation: none !important;
++  transition: none !important;
++}
+diff --git a/frontend/src/pages/Home.tsx b/frontend/src/pages/Home.tsx
+index a1f5281..23ac5c8 100644
+--- a/frontend/src/pages/Home.tsx
++++ b/frontend/src/pages/Home.tsx
+@@ -13,6 +13,15 @@ import GestureControl from "../components/GestureControl";
+ import HoloDesk from "../components/HoloDesk";
+ import VoiceDock from "../components/VoiceDock";
+ import ScreenBadge from "../components/ScreenBadge";
++import SettingsPanel from "../components/SettingsPanel";
++import MiniMode from "../components/MiniMode";
++import {
++  comboFrom,
++  getSettings,
++  updateSettings,
++  useSettings,
++  type ShortcutId,
++} from "../settings";
+ import { useChat } from "../hooks/useChat";
+ import { useBackendStatus } from "../hooks/useBackendStatus";
+ import { useScreenVision } from "../hooks/useScreenVision";
+@@ -44,7 +53,9 @@ function Home() {
+   const screen = useScreenVision();
+ 
+   const [view, setView] = useState<View>("chat");
+-  const [showWidgets, setShowWidgets] = useState(true);
++  const settings = useSettings();
++  const showWidgets = settings.widgets;
++  const mini = settings.mini;
+   const [gesturesOn, setGesturesOn] = useState(false);
+   const [holo, setHolo] = useState(false);
+   const [draft, setDraft] = useState<Draft | null>(null);
+@@ -111,6 +122,65 @@ function Home() {
+     };
+   }, []);
+ 
++  useEffect(() => {
++    document.documentElement.dataset.motion = settings.animations;
++  }, [settings.animations]);
++
++  // Atalhos configuráveis. "reset" não muda entre renderizações.
++  useEffect(() => {
++    const actions: Record<ShortcutId, () => void> = {
++      focus: () => {
++        // No modo orbe, abre primeiro o painel
++        document
++          .querySelector<HTMLElement>('.mini-orb[aria-expanded="false"]')
++          ?.click();
++        window.setTimeout(() =>
++          document.querySelector<HTMLElement>(".composer-input")?.focus(),
++        );
++      },
++      newChat: () => {
++        setView("chat");
++        setDraft(null);
++        // Como no botão: não se começa outra a meio de uma resposta
++        if (!isLoading) void reset();
++      },
++      mic: () => document.querySelector<HTMLElement>(".voice-mic")?.click(),
++      widgets: () => updateSettings({ widgets: !getSettings().widgets }),
++      mini: () => {
++        setHolo(false);
++        updateSettings({ mini: !getSettings().mini });
++      },
++      holo: () => {
++        updateSettings({ mini: false });
++        setHolo((value) => !value);
++      },
++      settings: () => {
++        setHolo(false);
++        updateSettings({ mini: false });
++        setView("settings");
++      },
++    };
++
++    const onKeyDown = (event: KeyboardEvent) => {
++      const combo = comboFrom(event);
++
++      if (!combo || event.repeat || event.defaultPrevented) return;
++
++      const found = Object.entries(getSettings().shortcuts).find(
++        ([, value]) => value === combo,
++      );
++
++      if (found) {
++        event.preventDefault();
++        actions[found[0] as ShortcutId]?.();
++      }
++    };
++
++    window.addEventListener("keydown", onKeyDown);
++
++    return () => window.removeEventListener("keydown", onKeyDown);
++  }, [isLoading, reset]);
++
+   const hasStarted = messages.length > 0;
+ 
+   const sentCount = messages.filter(
+@@ -201,9 +271,33 @@ function Home() {
+ 
+   return (
+     <>
+-      <Background state={orbState} />
++      {settings.animations !== "off" && (
++        <Background key={settings.animations} state={orbState} />
++      )}
+ 
+-      {holo ? (
++      {mini ? (
++        <MiniMode
++          state={orbState}
++          onExpand={() => updateSettings({ mini: false })}
++        >
++          {hasStarted ? (
++            <ChatWindow
++              messages={messages}
++              isLoading={isLoading}
++              onRegenerate={regenerate}
++            />
++          ) : (
++            <p className="mini-empty">Em que posso ajudar?</p>
++          )}
++          <ChatInput
++            key={draft?.nonce ?? 0}
++            draft={draft}
++            onSend={send}
++            onStop={stop}
++            disabled={isLoading}
++          />
++        </MiniMode>
++      ) : holo ? (
+         <HoloDesk
+           messages={messages}
+           isLoading={isLoading}
+@@ -226,7 +320,7 @@ function Home() {
+             showWidgets={showWidgets}
+             gesturesOn={gesturesOn}
+             onViewChange={setView}
+-            onToggleWidgets={() => setShowWidgets((value) => !value)}
++            onToggleWidgets={() => updateSettings({ widgets: !showWidgets })}
+             onToggleGestures={() => setGesturesOn((value) => !value)}
+             onEnterHolo={() => setHolo(true)}
+             onNewChat={startNewChat}
+@@ -237,7 +331,17 @@ function Home() {
+           <div className="main">
+             <Header status={status} llm={llm} isThinking={isLoading} />
+ 
+-            {view === "knowledge" ? (
++            <button
++              type="button"
++              className="ghost-button mini-toggle"
++              onClick={() => updateSettings({ mini: true })}
++            >
++              Modo orbe
++            </button>
++
++            {view === "settings" ? (
++              <SettingsPanel />
++            ) : view === "knowledge" ? (
+               <Suspense
+                 fallback={
+                   <section className="memory-view">
+diff --git a/frontend/src/services/settings.ts b/frontend/src/services/settings.ts
+new file mode 100644
+index 0000000..fcb4ad7
+--- /dev/null
++++ b/frontend/src/services/settings.ts
+@@ -0,0 +1,35 @@
++import { API_URL } from "./api";
++
++export type SystemSettings = {
++  model: string;
++  models: string[];
++  autostart: boolean;
++  autostartSupported: boolean;
++};
++
++async function request(init?: RequestInit): Promise<SystemSettings> {
++  const response = await fetch(`${API_URL}/api/settings`, init);
++  const data = await response.json().catch(() => ({}));
++
++  if (!response.ok) {
++    throw new Error(
++      typeof data.detail === "string"
++        ? data.detail
++        : `Erro do servidor (${response.status})`,
++    );
++  }
++
++  return data as SystemSettings;
++}
++
++export const fetchSystemSettings = () => request();
++
++export const saveSystemSettings = (changes: {
++  model?: string;
++  autostart?: boolean;
++}) =>
++  request({
++    method: "PUT",
++    headers: { "Content-Type": "application/json", "X-Jarvis": "1" },
++    body: JSON.stringify(changes),
++  });
+diff --git a/frontend/src/settings.ts b/frontend/src/settings.ts
+new file mode 100644
+index 0000000..ca13f3b
+--- /dev/null
++++ b/frontend/src/settings.ts
+@@ -0,0 +1,120 @@
++// Preferências do utilizador, guardadas neste browser
++import { useSyncExternalStore } from "react";
++
++export const SHORTCUT_LABELS = {
++  focus: "Escrever uma mensagem",
++  newChat: "Nova conversa",
++  mic: "Ligar ou desligar o microfone",
++  widgets: "Mostrar ou esconder widgets",
++  mini: "Modo orbe",
++  holo: "Modo holo",
++  settings: "Abrir definições",
++};
++
++export type ShortcutId = keyof typeof SHORTCUT_LABELS;
++
++export type Settings = {
++  speak: boolean;
++  rate: number;
++  volume: number;
++  widgets: boolean;
++  animations: "full" | "reduced" | "off";
++  notifications: boolean;
++  mini: boolean;
++  shortcuts: Record<ShortcutId, string>;
++};
++
++const KEY = "jarvis.settings";
++
++export const DEFAULT_SHORTCUTS: Record<ShortcutId, string> = {
++  focus: "Ctrl+L",
++  newChat: "Alt+N",
++  mic: "Alt+V",
++  widgets: "Alt+W",
++  mini: "Alt+M",
++  holo: "Alt+H",
++  settings: "Alt+S",
++};
++
++function read(key: string): string | null {
++  try {
++    return window.localStorage.getItem(key);
++  } catch {
++    return null;
++  }
++}
++
++function load(): Settings {
++  let saved: Partial<Settings> = {};
++
++  try {
++    saved = JSON.parse(read(KEY) ?? "{}") ?? {};
++  } catch {
++    // Ficheiro estragado: usa os valores por defeito
++  }
++
++  return {
++    // As chaves "jarvis.voice.*" são as usadas antes das definições
++    speak: read("jarvis.voice.speak") !== "off",
++    rate: Number(read("jarvis.voice.rate")) || 1,
++    volume: 1,
++    widgets: true,
++    animations: "full",
++    notifications: true,
++    mini: false,
++    ...saved,
++    shortcuts: { ...DEFAULT_SHORTCUTS, ...saved.shortcuts },
++  };
++}
++
++let current = load();
++const listeners = new Set<() => void>();
++
++export function getSettings(): Settings {
++  return current;
++}
++
++export function updateSettings(changes: Partial<Settings>) {
++  current = { ...current, ...changes };
++
++  try {
++    window.localStorage.setItem(KEY, JSON.stringify(current));
++  } catch {
++    // Sem armazenamento: só vale até recarregar
++  }
++
++  listeners.forEach((listener) => listener());
++}
++
++function subscribe(listener: () => void) {
++  listeners.add(listener);
++
++  return () => {
++    listeners.delete(listener);
++  };
++}
++
++export function useSettings(): Settings {
++  return useSyncExternalStore(subscribe, getSettings);
++}
++
++// "Ctrl+Shift+K", ou "" se não servir de atalho (tem de ter Ctrl ou Alt,
++// para não disparar enquanto se escreve)
++export function comboFrom(event: KeyboardEvent): string {
++  // AltGr (para escrever @ ou €) não é um atalho
++  if (event.getModifierState("AltGraph")) return "";
++  if (!event.ctrlKey && !event.altKey) return "";
++
++  const key = event.key;
++
++  if (["Control", "Alt", "Shift", "Meta", "Dead"].includes(key)) return "";
++
++  return [
++    event.ctrlKey && "Ctrl",
++    event.altKey && "Alt",
++    event.shiftKey && "Shift",
++    key.length === 1 ? key.toUpperCase() : key,
++  ]
++    .filter(Boolean)
++    .join("+");
++}
+diff --git a/frontend/src/types.ts b/frontend/src/types.ts
+index e525395..d8a715c 100644
+--- a/frontend/src/types.ts
++++ b/frontend/src/types.ts
+@@ -49,7 +49,7 @@ export type OrbState =
+   | "offline";
+ 
+ // Vista principal da aplicação
+-export type View = "chat" | "memory" | "history" | "knowledge";
++export type View = "chat" | "memory" | "history" | "knowledge" | "settings";
+ 
+ // Uma memória guardada (SQLite)
+ export type MemoryItem = {
+diff --git a/frontend/src/voice/speech.ts b/frontend/src/voice/speech.ts
+index 58dc76c..cf3d112 100644
+--- a/frontend/src/voice/speech.ts
++++ b/frontend/src/voice/speech.ts
+@@ -11,6 +11,7 @@
+ //  - A voz vem do backend (Piper); se o backend falhar, usa a voz do
+ //    navegador como reserva.
+ 
++import { getSettings } from "../settings";
+ import { synthesizeSpeech } from "../services/voice";
+ 
+ // ── Ajustes rápidos ──────────────────────────────────────────────────────
+@@ -308,6 +309,7 @@ function emit(pulse: SpeechPulse) {
+ export type SpeechOptions = {
+   voiceURI: string; // só conta para a voz de reserva do navegador
+   rate?: number;
++  volume?: number;
+   pitch?: number;
+ };
+ 
+@@ -363,6 +365,7 @@ function playBlob(s: Session, blob: Blob): Promise<void> {
+   return new Promise((resolve) => {
+     const url = URL.createObjectURL(blob);
+     const audio = new Audio(url);
++    audio.volume = s.opts.volume ?? getSettings().volume;
+ 
+     s.audio = audio;
+ 
+@@ -408,6 +411,7 @@ function speakBrowser(s: Session, text: string): Promise<void> {
+     }
+ 
+     utterance.rate = s.opts.rate ?? DEFAULT_RATE;
++    utterance.volume = s.opts.volume ?? getSettings().volume;
+     utterance.pitch = s.opts.pitch ?? DEFAULT_PITCH;
+ 
+     const end = () => {

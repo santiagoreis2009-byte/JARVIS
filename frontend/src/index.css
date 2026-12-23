@@ -724,6 +724,32 @@ body::before {
    CONVERSA
    ========================================================= */
 
+.chat-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-jump {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: rgba(8, 16, 28, 0.95);
+  color: var(--accent);
+  font-size: 18px;
+  cursor: pointer;
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.2);
+}
+
 .chat-window {
   flex: 1;
   min-height: 0;
@@ -1243,4 +1269,16 @@ textarea.composer-input {
 .wave[data-state="speaking"] {
   --amp: 1;
   --speed: 0.5;
+}
+
+.mini-toggle {
+  align-self: flex-end;
+  margin: 8px 28px 0 0;
+}
+
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  animation: none !important;
+  transition: none !important;
 }

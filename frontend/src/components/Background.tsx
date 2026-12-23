@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { getSettings } from "../settings";
 import type { OrbState } from "../types";
 
 type BackgroundProps = {
@@ -44,9 +45,9 @@ function Background({ state }: BackgroundProps) {
 
     if (!ctx) return;
 
-    const reduceMotion = window.matchMedia(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
+    const reduceMotion =
+      getSettings().animations === "reduced" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     let width = 0;
     let height = 0;

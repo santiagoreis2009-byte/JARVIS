@@ -1,0 +1,75 @@
+/* A orbe fica à esquerda: a voz já ocupa o canto direito */
+.mini-orb {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 40;
+  width: 58px;
+  height: 58px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #7df3ff, #0a4a8a 55%, #050b16);
+  box-shadow: 0 0 24px rgba(0, 229, 255, 0.4);
+  cursor: pointer;
+}
+
+.mini-orb.thinking,
+.mini-orb.responding,
+.mini-orb.speaking,
+.mini-orb.listening {
+  animation: breathe 1.2s ease-in-out infinite;
+}
+
+.mini-orb.offline {
+  filter: grayscale(1);
+}
+
+.mini-panel {
+  position: fixed;
+  left: 20px;
+  bottom: 90px;
+  z-index: 40;
+  width: min(420px, calc(100vw - 40px));
+  height: min(600px, calc(100vh - 190px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: rgba(5, 10, 20, 0.97);
+}
+
+.mini-panel[hidden] {
+  display: none;
+}
+
+.mini-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--mono);
+  letter-spacing: 0.2em;
+}
+
+.mini-head span {
+  flex: 1;
+}
+
+.mini-panel .chat-window {
+  padding: 14px;
+}
+
+.mini-panel .composer-label,
+.mini-panel .composer-hint:empty {
+  display: none;
+}
+
+.mini-empty {
+  flex: 1;
+  margin: auto;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-muted);
+}

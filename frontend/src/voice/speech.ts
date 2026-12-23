@@ -11,6 +11,7 @@
 //  - A voz vem do backend (Piper); se o backend falhar, usa a voz do
 //    navegador como reserva.
 
+import { getSettings } from "../settings";
 import { synthesizeSpeech } from "../services/voice";
 
 // ── Ajustes rápidos ──────────────────────────────────────────────────────
@@ -308,6 +309,7 @@ function emit(pulse: SpeechPulse) {
 export type SpeechOptions = {
   voiceURI: string; // só conta para a voz de reserva do navegador
   rate?: number;
+  volume?: number;
   pitch?: number;
 };
 
@@ -363,6 +365,7 @@ function playBlob(s: Session, blob: Blob): Promise<void> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
+    audio.volume = s.opts.volume ?? getSettings().volume;
 
     s.audio = audio;
 
@@ -408,6 +411,7 @@ function speakBrowser(s: Session, text: string): Promise<void> {
     }
 
     utterance.rate = s.opts.rate ?? DEFAULT_RATE;
+    utterance.volume = s.opts.volume ?? getSettings().volume;
     utterance.pitch = s.opts.pitch ?? DEFAULT_PITCH;
 
     const end = () => {

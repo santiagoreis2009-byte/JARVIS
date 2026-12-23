@@ -13,6 +13,15 @@ import GestureControl from "../components/GestureControl";
 import HoloDesk from "../components/HoloDesk";
 import VoiceDock from "../components/VoiceDock";
 import ScreenBadge from "../components/ScreenBadge";
+import SettingsPanel from "../components/SettingsPanel";
+import MiniMode from "../components/MiniMode";
+import {
+  comboFrom,
+  getSettings,
+  updateSettings,
+  useSettings,
+  type ShortcutId,
+} from "../settings";
 import { useChat } from "../hooks/useChat";
 import { useBackendStatus } from "../hooks/useBackendStatus";
 import { useScreenVision } from "../hooks/useScreenVision";
@@ -44,7 +53,9 @@ function Home() {
   const screen = useScreenVision();
 
   const [view, setView] = useState<View>("chat");
-  const [showWidgets, setShowWidgets] = useState(true);
+  const settings = useSettings();
+  const showWidgets = settings.widgets;
+  const mini = settings.mini;
   const [gesturesOn, setGesturesOn] = useState(false);
   const [holo, setHolo] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -110,6 +121,65 @@ function Home() {
       window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.motion = settings.animations;
+  }, [settings.animations]);
+
+  // Atalhos configuráveis. "reset" não muda entre renderizações.
+  useEffect(() => {
+    const actions: Record<ShortcutId, () => void> = {
+      focus: () => {
+        // No modo orbe, abre primeiro o painel
+        document
+          .querySelector<HTMLElement>('.mini-orb[aria-expanded="false"]')
+          ?.click();
+        window.setTimeout(() =>
+          document.querySelector<HTMLElement>(".composer-input")?.focus(),
+        );
+      },
+      newChat: () => {
+        setView("chat");
+        setDraft(null);
+        // Como no botão: não se começa outra a meio de uma resposta
+        if (!isLoading) void reset();
+      },
+      mic: () => document.querySelector<HTMLElement>(".voice-mic")?.click(),
+      widgets: () => updateSettings({ widgets: !getSettings().widgets }),
+      mini: () => {
+        setHolo(false);
+        updateSettings({ mini: !getSettings().mini });
+      },
+      holo: () => {
+        updateSettings({ mini: false });
+        setHolo((value) => !value);
+      },
+      settings: () => {
+        setHolo(false);
+        updateSettings({ mini: false });
+        setView("settings");
+      },
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      const combo = comboFrom(event);
+
+      if (!combo || event.repeat || event.defaultPrevented) return;
+
+      const found = Object.entries(getSettings().shortcuts).find(
+        ([, value]) => value === combo,
+      );
+
+      if (found) {
+        event.preventDefault();
+        actions[found[0] as ShortcutId]?.();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isLoading, reset]);
 
   const hasStarted = messages.length > 0;
 
@@ -201,9 +271,33 @@ function Home() {
 
   return (
     <>
-      <Background state={orbState} />
+      {settings.animations !== "off" && (
+        <Background key={settings.animations} state={orbState} />
+      )}
 
-      {holo ? (
+      {mini ? (
+        <MiniMode
+          state={orbState}
+          onExpand={() => updateSettings({ mini: false })}
+        >
+          {hasStarted ? (
+            <ChatWindow
+              messages={messages}
+              isLoading={isLoading}
+              onRegenerate={regenerate}
+            />
+          ) : (
+            <p className="mini-empty">Em que posso ajudar?</p>
+          )}
+          <ChatInput
+            key={draft?.nonce ?? 0}
+            draft={draft}
+            onSend={send}
+            onStop={stop}
+            disabled={isLoading}
+          />
+        </MiniMode>
+      ) : holo ? (
         <HoloDesk
           messages={messages}
           isLoading={isLoading}
@@ -226,7 +320,7 @@ function Home() {
             showWidgets={showWidgets}
             gesturesOn={gesturesOn}
             onViewChange={setView}
-            onToggleWidgets={() => setShowWidgets((value) => !value)}
+            onToggleWidgets={() => updateSettings({ widgets: !showWidgets })}
             onToggleGestures={() => setGesturesOn((value) => !value)}
             onEnterHolo={() => setHolo(true)}
             onNewChat={startNewChat}
@@ -237,7 +331,17 @@ function Home() {
           <div className="main">
             <Header status={status} llm={llm} isThinking={isLoading} />
 
-            {view === "knowledge" ? (
+            <button
+              type="button"
+              className="ghost-button mini-toggle"
+              onClick={() => updateSettings({ mini: true })}
+            >
+              Modo orbe
+            </button>
+
+            {view === "settings" ? (
+              <SettingsPanel />
+            ) : view === "knowledge" ? (
               <Suspense
                 fallback={
                   <section className="memory-view">
