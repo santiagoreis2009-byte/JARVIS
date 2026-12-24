@@ -12,6 +12,7 @@ Premium, sem conta de programador e sem iniciar sessão no JARVIS.
 import re
 import sys
 import time
+import traceback
 from collections.abc import Mapping
 from urllib.parse import quote
 
@@ -235,8 +236,8 @@ class SpotifyTool(BaseTool):
         before = self.desktop.window()
         before = before[1] if before else ""
 
-        # Com %20 o Spotify mostrava "+" na caixa de pesquisa
-        self.launcher("spotify:search:" + quote(query, safe=" "))
+        # Um espaço sem codificar corta a pesquisa na primeira palavra
+        self.launcher("spotify:search:" + quote(query))
         window = self._wait(lambda title: True, 15)
 
         if window is None:
@@ -308,6 +309,7 @@ class SpotifyTool(BaseTool):
         except SpotifyError:
             raise
         except Exception as error:  # noqa: BLE001 - erros do Windows/UIA
+            traceback.print_exc()
             raise SpotifyError(f"Não consegui controlar o Spotify: {error}") from error
 
         raise SpotifyError("Ação desconhecida.")

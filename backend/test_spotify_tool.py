@@ -56,4 +56,4 @@ def test_espacos_na_pesquisa():
     opened = []
     SpotifyTool(Fake(), opened.append, lambda s: None).execute(
         {"action": "play", "query": "bohemian+rhapsody"})
-    assert opened == ["spotify:search:bohemian rhapsody"]
+    assert opened == ["spotify:search:bohemian%20rhapsody"]
