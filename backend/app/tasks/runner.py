@@ -12,6 +12,7 @@ import re
 
 from app.agent.agent import Agent
 from app.memory.action_recorder import ActionRecorder
+from app.observability.tracing import trace_request
 from app.tasks.store import TaskStore
 from app.tasks.tools import ReadOnlyToolManager
 
@@ -219,7 +220,9 @@ class TaskRunner:
         async def consume():
             nonlocal response
 
-            async for event in agent.run_stream(prompt):
+            async for event in trace_request(
+                agent.run_stream(prompt), prompt, "etapa"
+            ):
                 recorder.handle(event)
 
                 if event["type"] == "tool_end" and event["name"] != "context":

@@ -5,6 +5,8 @@ memória híbrida e, se houver, as notas do Obsidian relevantes.
 
 import os
 
+from app.observability.tracing import span
+
 from .router import looks_personal
 from .semantic import hybrid_search
 from .vault import Vault, normalize_title, plain, significant_words
@@ -108,14 +110,18 @@ def build_knowledge(message) -> tuple[str, list]:
 
         if message and not looks_personal(message):
 
-            hits = hybrid_search(
-                vault,
-                message,
-                limit=MAX_HITS,
-                min_score=MIN_SCORE,
-                fallback=False,
-                words_query=topic_words(message),
-            )
+            with span("memory", "obsidian") as step:
+
+                hits = hybrid_search(
+                    vault,
+                    message,
+                    limit=MAX_HITS,
+                    min_score=MIN_SCORE,
+                    fallback=False,
+                    words_query=topic_words(message),
+                )
+
+                step["notes"] = [f"{hit.title} ({hit.via})" for hit in hits]
 
             if hits:
 

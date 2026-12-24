@@ -27,6 +27,7 @@ from array import array
 from contextlib import contextmanager
 from pathlib import Path
 
+from app.observability.tracing import span
 from app.tools.implementations.web_search_tool import read_setting
 
 from .vault import Hit, Vault, split_frontmatter
@@ -63,9 +64,10 @@ def ollama_embed(texts: list[str], timeout: float) -> list[list[float]]:
 
     # Por defeito no CPU, para não tirar o modelo de conversa da VRAM
     options = {} if read_setting("JARVIS_EMBED_GPU") == "1" else {"num_gpu": 0}
-    response = Client(timeout=timeout).embed(
-        model=model_name(), input=texts, options=options
-    )
+    with span("embed", "embeddings", model=model_name(), texts=len(texts)):
+        response = Client(timeout=timeout).embed(
+            model=model_name(), input=texts, options=options
+        )
 
     return [list(vector) for vector in response["embeddings"]]
 

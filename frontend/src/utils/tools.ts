@@ -200,6 +200,13 @@ export function describeTool(
         detail: text(args.name) ?? text(args.query),
       };
 
+    case "spotify":
+      return {
+        runningLabel: "No Spotify",
+        doneLabel: "Spotify",
+        detail: text(args.query),
+      };
+
     case "open_app":
       return {
         runningLabel: "A abrir",

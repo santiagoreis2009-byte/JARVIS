@@ -14,6 +14,7 @@ from app.tools.implementations.sandbox_tool import SandboxTool
 from app.tools.implementations.reminder_tool import ReminderTool
 from app.tools.implementations.document_tool import DocumentTool
 from app.tools.implementations.open_app_tool import OpenAppTool
+from app.tools.implementations.spotify_tool import SpotifyTool
 
 # A visão é opcional: se falhar ao carregar, o JARVIS arranca na mesma,
 # só sem esta ferramenta.
@@ -46,6 +47,7 @@ class ToolRegistry:
             ReminderTool(),
             DocumentTool(),
             OpenAppTool(),
+            SpotifyTool(),
         ]
 
         if ScreenAnalyzeTool is not None:

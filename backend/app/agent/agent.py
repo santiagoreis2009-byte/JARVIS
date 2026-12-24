@@ -13,6 +13,7 @@ from app.agent.reflection import (
     Reflection,
     missing_arguments,
 )
+from app.observability.tracing import span
 
 from app.memory.instructions import (
     INSTRUCTIONS_CATEGORY,
@@ -40,7 +41,7 @@ PERCEPTION_TOOLS = {"screen_analyze"}
 # Ferramentas lentas (modelo de visão, rede): correm noutra thread
 SLOW_TOOLS = PERCEPTION_TOOLS | {
     "web_search", "read_page", "github", "library_docs", "run_code",
-    "document", "knowledge",
+    "document", "knowledge", "spotify",
 }
 
 # =========================================================
@@ -156,7 +157,7 @@ _NOT_DELETE = re.compile(r"\bnao (te )?esquec\w*")
 _LEAKED_CALL = re.compile(
     r"\baction\s*[=:]\s*['\"]?(save|get|search|list|delete)\b"
     r"|<tool_call>"
-    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search|read_page|github|library_docs|run_code|reminder|document|open_app)\""
+    r"|\"name\"\s*:\s*\"(memory|calculator|time|system_info|weather|web_search|read_page|github|library_docs|run_code|reminder|document|open_app|spotify)\""
 )
 
 # Pergunta sobre o próprio utilizador
@@ -346,11 +347,15 @@ class Agent:
 
         # Noutra thread: ler um PDF grande demora, e assim o aviso
         # chega ao ecrã antes de a leitura acabar
-        attachment = await asyncio.to_thread(
-            self._attachment_block,
-            message,
-            messages
-        )
+        with span("memory", "anexos") as step:
+
+            attachment = await asyncio.to_thread(
+                self._attachment_block,
+                message,
+                messages
+            )
+
+            step["files"] = _ATTACHMENT.findall(message)
 
         if attached:
 
@@ -387,13 +392,18 @@ class Agent:
 
         # Só as ferramentas que interessam a este pedido
         if self.router is not None:
-            schemas = await asyncio.to_thread(
-                self.router.select,
-                message,
-                messages,
-                self.tool_manager.tools,
-                all_schemas,
-            )
+            with span("router", "ferramentas") as step:
+
+                schemas = await asyncio.to_thread(
+                    self.router.select,
+                    message,
+                    messages,
+                    self.tool_manager.tools,
+                    all_schemas,
+                )
+
+                step["tools"] = [s["function"]["name"] for s in schemas]
+                step["available"] = len(all_schemas)
 
         # Depois de uma correção ou falha, o modelo recebe todas
         widen = False
@@ -1223,7 +1233,16 @@ class Agent:
 
         """Instruções permanentes guardadas, em texto para o prompt."""
 
-        return build_instruction_block(self._memories())
+        with span("memory", "sqlite") as step:
+
+            memories = self._memories()
+
+            step["instructions"] = [
+                key for category, key, _ in memories
+                if is_instruction_category(category)
+            ]
+
+        return build_instruction_block(memories)
 
     def _normalize_instruction(self, name, arguments: dict) -> dict:
 
