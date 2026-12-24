@@ -326,6 +326,7 @@ type StatusPayload = {
   reachable: boolean;
   model: string;
   model_available: boolean;
+  vision_model?: string;
 };
 
 async function getJson<T>(
@@ -386,6 +387,7 @@ export async function checkBackend(): Promise<BackendCheck> {
     llm: {
       state: status.data.model_available ? "online" : "model_missing",
       model: status.data.model || null,
+      visionModel: status.data.vision_model,
     },
   };
 }

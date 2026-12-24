@@ -17,3 +17,7 @@ backend/documents/*
 !backend/documents/LEIA-ME.md
 backend/apps.json
 backend/model.txt
+
+# Registos de observabilidade (têm conversas e memórias)
+backend/logs/
+backend/spotify.json

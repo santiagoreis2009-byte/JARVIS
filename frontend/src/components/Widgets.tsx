@@ -29,7 +29,8 @@ const CORE_STATE: Record<OrbState, { label: string; tone: Tone }> = {
   idle: { label: "Em espera", tone: "dim" },
   listening: { label: "A ouvir", tone: "ok" },
   speaking: { label: "A falar", tone: "ok" },
-  thinking: { label: "A processar", tone: "ok" },
+  thinking: { label: "A pensar", tone: "ok" },
+  working: { label: "A executar", tone: "ok" },
   responding: { label: "A responder", tone: "ok" },
   offline: { label: "Offline", tone: "bad" },
 };

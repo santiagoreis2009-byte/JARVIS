@@ -9,7 +9,7 @@ import "./Markdown.css";
 type Block =
   | { type: "paragraph"; text: string }
   | { type: "heading"; level: number; text: string }
-  | { type: "list"; ordered: boolean; items: string[] }
+  | { type: "list"; ordered: boolean; start: number; items: string[] }
   | { type: "code"; text: string }
   | { type: "rule" };
 
@@ -89,16 +89,26 @@ function parseBlocks(source: string): Block[] {
       const pattern = isBullet ? BULLET : NUMBER;
       const items: string[] = [];
 
-      while (i < lines.length) {
-        const match = pattern.exec(lines[i]);
+      // Uma lista numerada começa no número que o texto indica
+      const start = isBullet ? 1 : parseInt(line.trim(), 10);
 
-        if (!match || RULE.test(lines[i])) break;
+      while (i < lines.length) {
+        // Linhas em branco entre itens não partem a lista
+        let next = i;
+
+        while (next < lines.length && lines[next].trim() === "") next += 1;
+
+        const match = pattern.exec(lines[next] ?? "");
+
+        if (!match || RULE.test(lines[next])) break;
+
+        i = next;
 
         items.push(match[1]);
         i += 1;
       }
 
-      blocks.push({ type: "list", ordered: !isBullet, items });
+      blocks.push({ type: "list", ordered: !isBullet, start, items });
       continue;
     }
 
@@ -236,7 +246,9 @@ function Markdown({ text }: MarkdownProps) {
             ));
 
             return block.ordered ? (
-              <ol key={key}>{items}</ol>
+              <ol key={key} start={block.start}>
+                {items}
+              </ol>
             ) : (
               <ul key={key}>{items}</ul>
             );

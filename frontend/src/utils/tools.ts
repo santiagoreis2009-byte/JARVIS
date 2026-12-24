@@ -95,8 +95,8 @@ export function describeTool(
   switch (name) {
     case "context":
       return {
-        runningLabel: "A consultar a memória",
-        doneLabel: "Memória consultada",
+        runningLabel: "A consultar as notas",
+        doneLabel: "Notas consultadas",
       };
 
     case "attachment":
@@ -200,11 +200,25 @@ export function describeTool(
         detail: text(args.name) ?? text(args.query),
       };
 
+    case "spotify":
+      return {
+        runningLabel: "No Spotify",
+        doneLabel: "Spotify",
+        detail: text(args.query),
+      };
+
     case "open_app":
       return {
         runningLabel: "A abrir",
         doneLabel: "Aberto",
         detail: text(args.name),
+      };
+
+    case "project":
+      return {
+        runningLabel: "A ler o projeto",
+        doneLabel: "Projeto consultado",
+        detail: text(args.path) ?? text(args.query),
       };
 
     case "memory":

@@ -8,6 +8,7 @@ from ollama import AsyncClient, ResponseError
 
 from app.prompts.system_prompt import SYSTEM_PROMPT
 from app.llm.base import BaseLLM, LLMError
+from app.observability.tracing import note_tokens
 
 
 # =========================================================
@@ -107,6 +108,8 @@ def _report_usage(prompt_tokens):
 
     if not prompt_tokens:
         return
+
+    note_tokens(prompt_tokens)
 
     print(
         f"[ollama] prompt: {prompt_tokens} tokens "

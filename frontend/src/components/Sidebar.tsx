@@ -120,6 +120,28 @@ function Sidebar({
         Conhecimento
       </button>
 
+      <button
+        type="button"
+        className={`side-item${view === "tasks" ? " active" : ""}`}
+        onClick={() => onViewChange("tasks")}
+      >
+        <Icon>
+          <path d="M10 6h10M10 12h10M10 18h10M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
+        </Icon>
+        Tarefas
+      </button>
+
+      <button
+        type="button"
+        className={`side-item${view === "activity" ? " active" : ""}`}
+        onClick={() => onViewChange("activity")}
+      >
+        <Icon>
+          <path d="M3 12h4l3-8 4 16 3-8h4" />
+        </Icon>
+        Atividade
+      </button>
+
       <p className="side-section">Atalhos</p>
 
       <button

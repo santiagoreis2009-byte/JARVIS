@@ -48,6 +48,11 @@ function StatusBar({ status, llm, isThinking, activity }: StatusBarProps) {
     <div className={`status-pill ${className}`} role="status">
       <span className="status-dot" />
       {label}
+      {status === "online" && llm.model && (
+        <span className="status-model" title="Modelo em uso">
+          {llm.model}
+        </span>
+      )}
     </div>
   );
 }

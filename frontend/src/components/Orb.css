@@ -372,6 +372,10 @@
   --glow: 1;
 }
 
+.jv-orb[data-state="working"] {
+  --glow: 1;
+}
+
 .jv-orb[data-state="responding"],
 .jv-orb[data-state="speaking"] {
   --glow: 0.95;
@@ -384,6 +388,10 @@
 
 .jv-orb-hero[data-state="thinking"] {
   --zs: 1.6;
+}
+
+.jv-orb-hero[data-state="working"] {
+  --zs: 1.35;
 }
 
 .jv-orb-hero[data-state="responding"],
@@ -403,11 +411,100 @@
 .jv-orb:is(
     [data-state="listening"],
     [data-state="thinking"],
+    [data-state="working"],
     [data-state="responding"],
     [data-state="speaking"]
   )
   .jv-ripple-wrap {
   opacity: 1;
+}
+
+/* Anel próprio de cada estado, por cima das camadas */
+.jv-orb::after {
+  content: "";
+  position: absolute;
+  inset: -9%;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+}
+
+/* A pensar: dois cometas a orbitar */
+.jv-orb[data-state="thinking"]::after {
+  opacity: 0.9;
+  background: conic-gradient(
+    transparent 0 30%,
+    #6af4ff 47%,
+    transparent 48% 80%,
+    #00b8ff 97%,
+    transparent 98%
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent 95%, #000 96%);
+  mask: radial-gradient(farthest-side, transparent 95%, #000 96%);
+  animation: jv-turn 1.6s linear infinite;
+}
+
+/* A executar uma ferramenta: segmentos que avançam */
+.jv-orb[data-state="working"]::after {
+  opacity: 1;
+  background: repeating-conic-gradient(#6af4ff 0 14deg, transparent 14deg 30deg);
+  -webkit-mask: radial-gradient(farthest-side, transparent 92%, #000 93%);
+  mask: radial-gradient(farthest-side, transparent 92%, #000 93%);
+  animation: jv-turn 4s steps(12) infinite;
+}
+
+/* A ouvir: um anel que se aproxima */
+.jv-orb[data-state="listening"]::after {
+  border: 2px solid #6af4ff;
+  animation: jv-inward 1.4s ease-in infinite;
+}
+
+/* A responder e a falar: um anel que se afasta */
+.jv-orb[data-state="responding"]::after,
+.jv-orb[data-state="speaking"]::after {
+  border: 2px solid #00b8ff;
+  animation: jv-outward 1.2s ease-out infinite;
+}
+
+@keyframes jv-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes jv-inward {
+  from {
+    opacity: 0;
+    transform: scale(1.2);
+  }
+
+  60% {
+    opacity: 0.8;
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(0.85);
+  }
+}
+
+@keyframes jv-outward {
+  from {
+    opacity: 0.8;
+    transform: scale(0.9);
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jv-orb::after {
+    animation: none !important;
+  }
 }
 
 /* =========================================================

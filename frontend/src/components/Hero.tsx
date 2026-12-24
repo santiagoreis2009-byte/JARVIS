@@ -21,9 +21,9 @@ function describe(
   issue: Issue,
   activity: string,
 ): { title: string; tone: Tone; line: string } {
-  if (state === "thinking") {
+  if (state === "thinking" || state === "working") {
     return {
-      title: "A processar",
+      title: state === "working" ? "A executar" : "A pensar",
       tone: "cyan",
       line: stateLine(state, activity),
     };

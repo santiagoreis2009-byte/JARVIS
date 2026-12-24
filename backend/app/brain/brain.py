@@ -5,12 +5,14 @@ from collections.abc import AsyncIterator
 from app.agent.agent import Agent
 
 from app.tools.tool_manager import ToolManager
+from app.tools.router import router
 from app.memory.conversation_memory import ConversationMemory
 from app.memory.conversation_store import ConversationStore
 from app.models.response import ChatResponse
 
 from app.llm.manager import LLMManager
 from app.llm.ollama import OllamaLLM
+from app.observability.tracing import trace_request
 
 
 STOPPED_NOTE = "(Resposta interrompida)"
@@ -92,7 +94,8 @@ class Brain:
         self.agent = Agent(
             self.tool_manager,
             self.llm,
-            self.memory
+            self.memory,
+            router
         )
 
     # =========================================================
@@ -179,7 +182,9 @@ class Brain:
 
         try:
 
-            async for event in agent.run_stream(command):
+            async for event in trace_request(
+                agent.run_stream(command), command, "tarefa"
+            ):
 
                 if event["type"] == "tool_start":
                     acted = True
@@ -341,7 +346,11 @@ class Brain:
 
         try:
 
-            async for event in self.agent.run_stream(message):
+            async for event in trace_request(
+                self.agent.run_stream(message),
+                message,
+                conversation_id=conversation_id,
+            ):
 
                 # Parada entretanto: já está guardada
                 if request_id not in self._active:

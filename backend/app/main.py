@@ -1,9 +1,15 @@
+import threading
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.voice import router as voice_router
 
-from app.api.chat import router as chat_router
+from app.api.chat import brain, router as chat_router
+from app.api.actions import router as actions_router
+from app.api.tasks import router as tasks_router
 from app.knowledge.api import router as knowledge_router
+from app.knowledge.semantic import warm_up
+from app.tools.router import router as tool_router
 from app.api.reminders import router as reminders_router
 from app.api.files import router as files_router
 from app.api.settings import router as settings_router
@@ -27,6 +33,8 @@ app.add_middleware(
 )
 
 app.include_router(chat_router, prefix="/api")
+app.include_router(actions_router, prefix="/api")
+app.include_router(tasks_router, prefix="/api")
 app.include_router(voice_router)
 app.include_router(knowledge_router)
 app.include_router(reminders_router, prefix="/api")
@@ -35,6 +43,17 @@ app.include_router(settings_router, prefix="/api")
 
 if perception_router is not None:
     app.include_router(perception_router, prefix="/api")
+
+
+@app.on_event("startup")
+async def prepare_search_index():
+    # Corre noutra thread: não atrasa o arranque
+    warm_up()
+    threading.Thread(
+        target=tool_router.warm_up,
+        args=(brain.tool_manager.tools, brain.tool_manager.schemas()),
+        daemon=True,
+    ).start()
 
 
 @app.get("/")

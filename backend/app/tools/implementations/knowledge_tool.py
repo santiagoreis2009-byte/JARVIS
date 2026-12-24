@@ -2,6 +2,7 @@ import re
 from collections.abc import Mapping
 
 from ...knowledge.router import route
+from ...knowledge.semantic import hybrid_search
 from ...knowledge.vault import Vault, VaultError
 from ..base_tool import BaseTool
 
@@ -214,7 +215,7 @@ class KnowledgeTool(BaseTool):
         if not query:
             return "A pesquisa está vazia."
 
-        hits = vault.search(query, limit=5)
+        hits = hybrid_search(vault, query, limit=5)
 
         if not hits:
 
@@ -227,7 +228,9 @@ class KnowledgeTool(BaseTool):
 
         for hit in hits:
 
-            lines.append(f"\n[{vault.rel(hit.path)}]\n{hit.excerpt}")
+            lines.append(
+                f"\n[{vault.rel(hit.path)}] (por {hit.via})\n{hit.excerpt}"
+            )
 
         lines.append(
             "\nPara ler uma nota inteira usa action=read com o título."

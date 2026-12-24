@@ -1,0 +1,62 @@
+/* Movimento dos painéis: só acompanha o que o utilizador faz */
+
+.main > section,
+.main > .chat-area {
+  animation: panel-in 0.28s ease-out;
+}
+
+.widgets {
+  animation: widgets-in 0.3s ease-out;
+}
+
+.message {
+  animation: panel-in 0.25s ease-out;
+}
+
+.side-item,
+.widget,
+.ghost-button {
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.chat-window,
+.widgets,
+.sidebar {
+  scroll-behavior: smooth;
+}
+
+.status-model {
+  padding-left: 8px;
+  border-left: 1px solid currentColor;
+  opacity: 0.75;
+  text-transform: none;
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes widgets-in {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .main > section,
+  .main > .chat-area,
+  .widgets,
+  .message,
+  .activity-step,
+  .activity-step::after {
+    animation: none !important;
+  }
+}

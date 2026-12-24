@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 
 from app.llm.base import BaseLLM
+from app.observability.tracing import span
 
 
 class LLMManager:
@@ -9,16 +10,27 @@ class LLMManager:
 
         self.provider = provider
 
+    def _span(self, name: str, messages: list):
+
+        return span(
+            "llm",
+            name,
+            model=getattr(self.provider, "model", type(self.provider).__name__),
+            messages=len(messages),
+        )
+
     async def generate(self, messages: list) -> str:
 
-        return await self.provider.generate(messages)
+        with self._span("gerar", messages):
+            return await self.provider.generate(messages)
 
     async def decide(self, messages: list, tools: list):
 
-        return await self.provider.decide(
-            messages,
-            tools
-        )
+        with self._span("decidir", messages):
+            return await self.provider.decide(
+                messages,
+                tools
+            )
 
     async def decide_stream(
         self,
@@ -26,11 +38,17 @@ class LLMManager:
         tools: list
     ) -> AsyncIterator[dict]:
 
-        async for chunk in self.provider.decide_stream(
-            messages,
-            tools
-        ):
-            yield chunk
+        with self._span("decidir", messages) as step:
+
+            async for chunk in self.provider.decide_stream(
+                messages,
+                tools
+            ):
+
+                if chunk["type"] == "final":
+                    step["tool_calls"] = len(chunk.get("tool_calls") or [])
+
+                yield chunk
 
     async def health(self) -> dict:
 

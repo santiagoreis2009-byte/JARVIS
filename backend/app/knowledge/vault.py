@@ -308,6 +308,8 @@ class Hit:
     title: str
     score: float
     excerpt: str
+    # Como foi encontrada (ver semantic.py)
+    via: str = "palavras"
 
 
 @dataclass

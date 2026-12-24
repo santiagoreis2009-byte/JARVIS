@@ -1,0 +1,15 @@
+# Painel do JARVIS: docker compose -f docker-compose.observabilidade.yml up -d
+# Abrir: http://localhost:6006  (projeto "jarvis")
+services:
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    ports:
+      - "127.0.0.1:6006:6006"
+    environment:
+      - PHOENIX_WORKING_DIR=/mnt/data
+    volumes:
+      - phoenix_data:/mnt/data
+    restart: unless-stopped
+
+volumes:
+  phoenix_data:
