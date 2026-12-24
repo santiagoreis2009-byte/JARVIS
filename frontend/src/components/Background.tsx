@@ -21,6 +21,7 @@ const SPEED: Record<OrbState, number> = {
   listening: 1.3,
   speaking: 1.6,
   thinking: 2.4,
+  working: 2,
   responding: 1.6,
   offline: 0.25,
 };

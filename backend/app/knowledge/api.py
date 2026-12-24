@@ -11,6 +11,7 @@ um estado e uma mensagem claros em vez de dar erro.
 from fastapi import APIRouter, HTTPException, Query
 
 from .graph import get_graph, open_vault, read_note_text
+from .semantic import status as semantic_status
 from .vault import CATEGORIES
 
 
@@ -51,6 +52,14 @@ def knowledge_graph():
         )
 
     return {"status": "ok", "message": None, **payload}
+
+
+@router.get("/semantic")
+def knowledge_semantic():
+
+    """Estado da pesquisa semântica (modelo, a indexar, último erro)."""
+
+    return semantic_status()
 
 
 @router.get("/note")

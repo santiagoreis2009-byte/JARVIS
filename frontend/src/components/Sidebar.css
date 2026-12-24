@@ -11,7 +11,9 @@
   animation-delay: 0.48s;
 }
 
-.sidebar > :nth-child(14) {
+.sidebar > :nth-child(14),
+.sidebar > :nth-child(15),
+.sidebar > :nth-child(16) {
   animation-delay: 0.52s;
 }
 

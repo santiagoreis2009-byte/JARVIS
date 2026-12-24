@@ -1,70 +1,60 @@
 import "./Activity.css";
-import type { Step, StepStatus } from "../types";
+import ToolIcon from "./ToolIcon";
+import type { Step } from "../types";
+import { formatDuration } from "../utils/duration";
 
 type ActivityListProps = {
   steps: Step[];
 };
 
-function StepIcon({ status }: { status: StepStatus }) {
-  if (status === "running") {
-    return <span className="activity-spinner" />;
-  }
-
-  if (status === "done") {
-    return (
-      <svg
-        width="14"
-        height="14"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="3"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M5 12.5l4.5 4.5L19 7.5" />
-      </svg>
-    );
-  }
-
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="3"
-      strokeLinecap="round"
-    >
-      <path d="M6 6l12 12M18 6L6 18" />
-    </svg>
-  );
-}
-
-function label(step: Step): string {
-  if (step.status === "running") return `${step.runningLabel}…`;
-  if (step.status === "error") return `${step.doneLabel} (falhou)`;
-
-  return step.doneLabel;
-}
+const STATUS_TEXT = {
+  running: "Em curso",
+  done: "Concluído",
+  error: "Falhou",
+};
 
 function ActivityList({ steps }: ActivityListProps) {
   return (
     <div className="activity">
-      {steps.map((step) => (
-        <div key={step.id} className={`activity-step ${step.status}`}>
-          <span className="activity-icon">
-            <StepIcon status={step.status} />
-          </span>
+      {steps.map((step) => {
+        const header = (
+          <>
+            <ToolIcon name={step.name} />
 
-          <span>{label(step)}</span>
+            <span className="activity-text">
+              <span className="activity-label">
+                {step.status === "running"
+                  ? `${step.runningLabel}…`
+                  : step.doneLabel}
+              </span>
 
-          {step.detail && (
-            <span className="activity-detail">{step.detail}</span>
-          )}
-        </div>
-      ))}
+              {step.detail && (
+                <span className="activity-detail">{step.detail}</span>
+              )}
+            </span>
+
+            <span className="activity-state">
+              {STATUS_TEXT[step.status]}
+              {step.durationMs !== undefined &&
+                ` em ${formatDuration(step.durationMs)}`}
+            </span>
+          </>
+        );
+
+        const className = `activity-step ${step.status}`;
+
+        // Com resultado, o cartão abre para o mostrar
+        return step.result ? (
+          <details key={step.id} className={className}>
+            <summary className="activity-head">{header}</summary>
+            <pre className="activity-result">{step.result}</pre>
+          </details>
+        ) : (
+          <div key={step.id} className={className}>
+            <div className="activity-head">{header}</div>
+          </div>
+        );
+      })}
     </div>
   );
 }

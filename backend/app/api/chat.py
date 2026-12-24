@@ -7,6 +7,8 @@ from fastapi.responses import StreamingResponse
 from app.models.chat import ChatRequest, ConversationUpdate, StopRequest
 from app.brain.brain import Brain, TaskError
 from app.memory.conversation_store import build_ui_messages
+from app.memory.action_recorder import ActionRecorder
+from app.perception.settings import VISION_MODEL
 from app.memory.reminder_store import ReminderStore
 from app.tools.implementations.reminder_tool import TASK_PREFIX
 from app.tools.system_tools import SystemTools
@@ -52,6 +54,8 @@ async def chat_stream(request: ChatRequest):
 
     async def event_source():
 
+        recorder = ActionRecorder(getattr(brain.llm.provider, "model", None))
+
         try:
 
             async for event in brain.process_stream(
@@ -59,6 +63,8 @@ async def chat_stream(request: ChatRequest):
                 request.regenerate,
                 request.request_id,
             ):
+
+                recorder.handle(event)
 
                 yield _sse(event)
 
@@ -72,6 +78,10 @@ async def chat_stream(request: ChatRequest):
                     "message": str(error),
                 }
             )
+
+        finally:
+
+            recorder.close()
 
     return StreamingResponse(
         event_source(),
@@ -251,7 +261,10 @@ async def status():
 
     """Estado do modelo de IA (Ollama): acessível? modelo descarregado?"""
 
-    return await brain.llm.health()
+    return {
+        **await brain.llm.health(),
+        "vision_model": VISION_MODEL,
+    }
 
 
 @router.get("/system")

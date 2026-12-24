@@ -6,82 +6,123 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-width: 100%;
+  width: min(520px, 100%);
 }
 
 .activity-step {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(8, 16, 28, 0.75);
+  color: var(--text);
+  animation: rise 0.25s ease-out;
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.activity-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: fit-content;
-  max-width: 100%;
-  padding: 7px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: rgba(8, 16, 28, 0.7);
-  font-family: var(--mono);
+  gap: 12px;
+  padding: 9px 12px;
+  list-style: none;
+}
+
+summary.activity-head {
+  cursor: pointer;
+}
+
+summary.activity-head::-webkit-details-marker {
+  display: none;
+}
+
+summary.activity-head:hover {
+  background: rgba(0, 229, 255, 0.06);
+}
+
+.tool-icon {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.activity-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.activity-label {
+  font-size: 13px;
+}
+
+.activity-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
-  letter-spacing: 0.06em;
   color: var(--text-muted);
-  animation: rise 0.25s ease-out;
+}
+
+.activity-state {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .activity-step.running {
   border-color: var(--border-strong);
-  color: var(--accent);
-  box-shadow: 0 0 18px rgba(0, 229, 255, 0.1);
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.12);
 }
 
-.activity-step.done {
-  color: var(--text);
+/* Barra que percorre o cartão enquanto a ferramenta trabalha */
+.activity-step.running::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 35%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: activity-scan 1.3s ease-in-out infinite;
+}
+
+.activity-step.done .activity-state {
+  color: var(--success);
 }
 
 .activity-step.error {
   border-color: rgba(239, 68, 68, 0.5);
-  color: #fecaca;
 }
 
-.activity-icon {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-}
-
-.activity-step.done .activity-icon {
-  color: var(--success);
-}
-
-.activity-step.error .activity-icon {
+.activity-step.error .activity-state,
+.activity-step.error .tool-icon {
   color: var(--danger);
 }
 
-.activity-spinner {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 2px solid rgba(0, 229, 255, 0.25);
-  border-top-color: var(--accent);
-  animation: activity-spin 0.8s linear infinite;
-}
-
-.activity-detail {
-  min-width: 0;
-  max-width: 220px;
-  padding-left: 10px;
-  border-left: 1px solid var(--border);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.activity-result {
+  max-height: 180px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--text-muted);
 }
 
-@keyframes activity-spin {
+@keyframes activity-scan {
+  from {
+    transform: translateX(-100%);
+  }
+
   to {
-    transform: rotate(360deg);
+    transform: translateX(290%);
   }
 }
+
 .typing-status {
   display: flex;
   align-items: center;

@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from app.agent.agent import Agent
 
 from app.tools.tool_manager import ToolManager
+from app.tools.router import router
 from app.memory.conversation_memory import ConversationMemory
 from app.memory.conversation_store import ConversationStore
 from app.models.response import ChatResponse
@@ -92,7 +93,8 @@ class Brain:
         self.agent = Agent(
             self.tool_manager,
             self.llm,
-            self.memory
+            self.memory,
+            router
         )
 
     # =========================================================

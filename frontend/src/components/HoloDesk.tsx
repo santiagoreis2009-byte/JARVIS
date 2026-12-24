@@ -37,7 +37,8 @@ const CORE_LABEL: Record<OrbState, string> = {
   idle: "Em espera",
   listening: "A ouvir",
   speaking: "A falar",
-  thinking: "A processar",
+  thinking: "A pensar",
+  working: "A executar",
   responding: "A responder",
   offline: "Offline",
 };

@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 
+import Sources from "./Sources";
 import ActivityList from "./ActivityList";
 import Markdown from "./Markdown";
 import TypingIndicator from "./TypingIndicator";
@@ -207,6 +208,8 @@ function ChatWindow({
                     )}
                   </div>
                 )}
+
+                {!message.pending && <Sources steps={steps} />}
 
                 {/* Só o pedido mais recente pode ser respondido */}
                 {message.choices?.length &&

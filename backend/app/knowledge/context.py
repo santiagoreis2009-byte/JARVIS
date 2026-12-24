@@ -6,6 +6,7 @@ memória híbrida e, se houver, as notas do Obsidian relevantes.
 import os
 
 from .router import looks_personal
+from .semantic import hybrid_search
 from .vault import Vault, normalize_title, plain
 
 
@@ -54,15 +55,24 @@ def build_knowledge_block(message) -> str:
 
     """Devolve '' se o Obsidian não estiver configurado ou se algo falhar."""
 
+    return build_knowledge(message)[0]
+
+
+def build_knowledge(message) -> tuple[str, list]:
+
+    """O mesmo texto e as notas (Hit) que foram mesmo incluídas nele."""
+
     if os.environ.get("JARVIS_KNOWLEDGE_CONTEXT", "1") == "0":
-        return ""
+        return "", []
+
+    used_hits = []
 
     try:
 
         vault = Vault.from_settings()
 
         if vault is None:
-            return ""
+            return "", []
 
         lines = [RULES]
 
@@ -80,7 +90,8 @@ def build_knowledge_block(message) -> str:
 
         if message and not looks_personal(message):
 
-            hits = vault.search(
+            hits = hybrid_search(
+                vault,
                 message,
                 limit=MAX_HITS,
                 min_score=MIN_SCORE,
@@ -107,8 +118,10 @@ def build_knowledge_block(message) -> str:
 
                     lines.append(block)
 
-        return "\n".join(lines)
+                    used_hits.append(hit)
+
+        return "\n".join(lines), used_hits
 
     except Exception:
 
-        return ""
+        return "", []

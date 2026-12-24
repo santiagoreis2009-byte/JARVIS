@@ -13,6 +13,7 @@ const MOTION: Record<OrbState, Motion> = {
   idle: { spin: 1, pulse: 1, ripple: 1 },
   listening: { spin: 1, pulse: 2.5, ripple: 0.75 },
   thinking: { spin: 4, pulse: 4, ripple: 1.15 },
+  working: { spin: 3, pulse: 2.5, ripple: 1.4 },
   responding: { spin: 2, pulse: 4, ripple: 1.9 },
   speaking: { spin: 2, pulse: 5.6, ripple: 2 },
   offline: { spin: 0.27, pulse: 0.56, ripple: 0.5 },

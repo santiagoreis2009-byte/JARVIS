@@ -4,7 +4,7 @@ import unicodedata
 import asyncio
 from collections.abc import AsyncIterator, Mapping
 from app.tools.permission import is_approval
-from app.knowledge.context import build_knowledge_block
+from app.knowledge.context import build_knowledge
 
 from app.memory.instructions import (
     INSTRUCTIONS_CATEGORY,
@@ -32,7 +32,7 @@ PERCEPTION_TOOLS = {"screen_analyze"}
 # Ferramentas lentas (modelo de visão, rede): correm noutra thread
 SLOW_TOOLS = PERCEPTION_TOOLS | {
     "web_search", "read_page", "github", "library_docs", "run_code",
-    "document",
+    "document", "knowledge",
 }
 
 # =========================================================
@@ -191,16 +191,21 @@ def _plain_text(text: str) -> str:
 
 class Agent:
 
+    # Sem roteador, o modelo recebe todas as ferramentas
+    router = None
+
     def __init__(
         self,
         tool_manager,
         llm,
-        memory
+        memory,
+        router=None
     ):
 
         self.tool_manager = tool_manager
         self.llm = llm
         self.memory = memory
+        self.router = router
 
     # =====================================================
     # EXECUTAR AGENTE (devolve só a resposta final)
@@ -288,7 +293,8 @@ class Agent:
                 {"role": "system", "content": instructions}
             )
         # Memória híbrida: regras SQLite/Obsidian e notas relevantes
-        knowledge = build_knowledge_block(message)
+        # Noutra thread: calcular o significado da pergunta demora
+        knowledge, notes = await asyncio.to_thread(build_knowledge, message)
 
         if knowledge:
 
@@ -306,14 +312,17 @@ class Agent:
                 yield {
                     "type": "tool_start",
                     "name": "context",
-                    "arguments": {},
+                    "arguments": {"notes": [hit.title for hit in notes]},
                 }
 
                 yield {
                     "type": "tool_end",
                     "name": "context",
                     "ok": True,
-                    "result": "",
+                    "result": "\n".join(
+                        f"{hit.title} (encontrada por {hit.via})"
+                        for hit in notes
+                    ),
                 }
         # Anexos: o texto vai já para o modelo, sem depender de ele
         # se lembrar de chamar a ferramenta document
@@ -364,8 +373,22 @@ class Agent:
         skip: set[int] = set()
 
         # Schemas das ferramentas e argumentos que cada uma aceita
-        schemas = self.tool_manager.schemas()
-        allowed = self._allowed_arguments(schemas)
+        all_schemas = self.tool_manager.schemas()
+        allowed = self._allowed_arguments(all_schemas)
+        schemas = all_schemas
+
+        # Só as ferramentas que interessam a este pedido
+        if self.router is not None:
+            schemas = await asyncio.to_thread(
+                self.router.select,
+                message,
+                messages,
+                self.tool_manager.tools,
+                all_schemas,
+            )
+
+        # Depois de uma correção ou falha, o modelo recebe todas
+        widen = False
 
         # Só se pode apagar se o utilizador pediu para apagar
         wants_delete = self._wants_delete(message)
@@ -467,6 +490,9 @@ class Agent:
                 "state": "thinking",
                 "iteration": iteration,
             }
+
+            if widen or corrected:
+                schemas = all_schemas
 
             tools = [] if force_answer else schemas
 
@@ -801,6 +827,7 @@ class Agent:
 
                 # O cartão só diz "feito" se a ferramenta o confirmou
                 ok = self._succeeded(name, arguments, result, ok)
+                widen = widen or not ok
 
                 _debug("TOOL RESPONSE", result)
 

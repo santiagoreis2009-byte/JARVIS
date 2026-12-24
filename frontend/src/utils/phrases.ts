@@ -20,8 +20,9 @@ export function stateLine(state: OrbState, activity = ""): string {
     thinking: "A analisar o pedido.",
     responding: "A responder.",
     speaking: "A responder em voz alta.",
+    working: "A executar uma tarefa.",
     offline: "",
   };
 
-  return state === "thinking" && activity ? `${activity}…` : lines[state];
+  return (state === "thinking" || state === "working") && activity ? `${activity}…` : lines[state];
 }

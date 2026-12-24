@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { resetConversation, stopMessage, streamMessage } from "../services/api";
 import { describeFailure } from "../utils/errors";
 import { describeTool, REPEATABLE_STEPS } from "../utils/tools";
+import { notesFrom } from "../utils/notes";
 import type { ChatEvent, Message, Step } from "../types";
 
 // idle: nada a acontecer
@@ -174,6 +175,8 @@ export function useChat() {
                   doneLabel: info.doneLabel,
                   detail: info.detail,
                   status: "running",
+                  startedAt: Date.now(),
+                  args: event.arguments,
                 },
               ],
             }));
@@ -195,6 +198,13 @@ export function useChat() {
                   steps[i] = {
                     ...steps[i],
                     status: event.ok ? "done" : "error",
+                    result: event.result,
+                    notes: notesFrom(
+                      event.name,
+                      steps[i].args ?? {},
+                      event.result,
+                    ),
+                    durationMs: Date.now() - (steps[i].startedAt ?? Date.now()),
                   };
                   break;
                 }

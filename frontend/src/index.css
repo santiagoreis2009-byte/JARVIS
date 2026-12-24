@@ -694,6 +694,11 @@ body::before {
   --speed: 0.7;
 }
 
+.wave[data-state="working"] {
+  --amp: 0.55;
+  --speed: 0.45;
+}
+
 .wave[data-state="responding"] {
   --amp: 1;
   --speed: 0.5;

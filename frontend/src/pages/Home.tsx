@@ -9,6 +9,8 @@ import ChatWindow from "../components/ChatWindow";
 import ChatInput from "../components/ChatInput";
 import MemoryPanel from "../components/MemoryPanel";
 import HistoryPanel from "../components/HistoryPanel";
+import ActionHistory from "../components/ActionHistory";
+import TaskPanel from "../components/TaskPanel";
 import GestureControl from "../components/GestureControl";
 import HoloDesk from "../components/HoloDesk";
 import VoiceDock from "../components/VoiceDock";
@@ -36,7 +38,7 @@ import type { VoiceActivity } from "../voice/activity";
 const KnowledgeGraph = lazy(() => import("../components/KnowledgeGraph"));
 
 // Ordem das vistas para os deslizes com a mão
-const VIEW_ORDER: View[] = ["chat", "history", "memory", "knowledge"];
+const VIEW_ORDER: View[] = ["chat", "history", "memory", "knowledge", "tasks", "activity"];
 
 function Home() {
   const {
@@ -208,6 +210,15 @@ function Home() {
     issue = "model";
   }
 
+  // Enquanto analisa o ecrã, o modelo em uso é o de visão
+  const stepName = messages
+    .at(-1)
+    ?.steps?.find((item) => item.status === "running")?.name;
+  const activeLlm =
+    stepName === "screen_analyze" && llm.visionModel
+      ? { ...llm, model: llm.visionModel }
+      : llm;
+
   let orbState: OrbState = "idle";
 
   // Ferramenta em curso: aproveita o texto dos cartões
@@ -227,7 +238,9 @@ function Home() {
     activity = "A responder";
   }
 
-  if (phase === "thinking" || phase === "tool") {
+  if (phase === "tool") {
+    orbState = "working";
+  } else if (phase === "thinking") {
     orbState = "thinking";
   } else if (phase === "responding") {
     orbState = "responding";
@@ -249,7 +262,10 @@ function Home() {
     // "still": sem animações, como escolhido nas Definições
     const still = settings.animations === "off" ? " still" : "";
 
-    desktop?.setState(orbState + still);
+    // A orbe do ambiente de trabalho não distingue "a executar"
+    const shown = orbState === "working" ? "thinking" : orbState;
+
+    desktop?.setState(shown + still);
   }, [orbState, settings.animations]);
 
   // Os atalhos levam sempre para a conversa
@@ -329,7 +345,7 @@ function Home() {
           activity={activity}
           orbState={orbState}
           status={status}
-          llm={llm}
+          llm={activeLlm}
           latency={latency}
           onStop={stop}
           onRegenerate={regenerate}
@@ -356,7 +372,7 @@ function Home() {
           <div className="main">
             <Header
               status={status}
-              llm={llm}
+              llm={activeLlm}
               isThinking={isLoading}
               activity={activity}
             />
@@ -387,6 +403,10 @@ function Home() {
               </Suspense>
             ) : view === "memory" ? (
               <MemoryPanel />
+            ) : view === "tasks" ? (
+              <TaskPanel />
+            ) : view === "activity" ? (
+              <ActionHistory />
             ) : view === "history" ? (
               <HistoryPanel
                 disabled={isLoading}
@@ -423,7 +443,7 @@ function Home() {
           {showWidgets && (
             <Widgets
               status={status}
-              llm={llm}
+              llm={activeLlm}
               latency={latency}
               orbState={orbState}
               messageCount={sentCount}
