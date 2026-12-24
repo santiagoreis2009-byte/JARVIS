@@ -5,6 +5,14 @@ import asyncio
 from collections.abc import AsyncIterator, Mapping
 from app.tools.permission import is_approval
 from app.knowledge.context import build_knowledge
+from app.agent.reflection import (
+    CODE_FAILED,
+    CODE_NOT_TESTED,
+    CODE_NUDGE,
+    CODE_OK,
+    Reflection,
+    missing_arguments,
+)
 
 from app.memory.instructions import (
     INSTRUCTIONS_CATEGORY,
@@ -416,6 +424,10 @@ class Agent:
 
         used_tool = False
 
+        # Falhas de ferramentas e de código neste pedido
+        reflection = Reflection()
+        verified: set[str] = set()
+
         # Quando o modelo repete uma ferramenta, a ronda seguinte
         # é feita sem ferramentas, para ele ter de responder.
         force_answer = False
@@ -616,8 +628,82 @@ class Agent:
                     # resposta diz "feito", o utilizador tem de saber.
                     content = f"{content}{DELETE_NOT_DONE_NOTE}"
 
-                if not tool_calls and ran_code:
-                    content = self._with_code(content, ran_code, messages)
+                # Antes de entregar código, testa-o na sandbox
+                # Depois de um "sim", o pedido de código está mais atrás:
+                # ter corrido código neste pedido chega para testar
+                found = self._code_to_test(
+                    message, content, verified, ran_code is not None
+                )
+
+                if found is not None:
+
+                    language, code, tool = found
+
+                    if reflection.untestable(language, code):
+
+                        content += CODE_NOT_TESTED.format(
+                            reason="precisa de ecrã, rede ou não termina sozinho."
+                        )
+
+                    else:
+
+                        arguments = reflection.arguments_for(language, code)
+
+                        yield {
+                            "type": "tool_start",
+                            "name": "run_code",
+                            "arguments": arguments,
+                        }
+
+                        result, tested = await asyncio.to_thread(
+                            self._test_code, tool, arguments
+                        )
+                        passed = result.startswith("SUCESSO")
+
+                        yield {
+                            "type": "tool_end",
+                            "name": "run_code",
+                            "ok": passed,
+                            "result": result,
+                        }
+
+                        if passed:
+
+                            content += CODE_OK
+
+                        elif not tested:
+
+                            content += CODE_NOT_TESTED.format(reason=result)
+
+                        elif (
+                            iteration < MAX_ITERATIONS
+                            and reflection.retry_code()
+                        ):
+
+                            if streamed:
+                                yield {"type": "reset"}
+
+                            rejected = {"role": "assistant", "content": content}
+                            nudge = {
+                                "role": "user",
+                                "content": CODE_NUDGE.format(error=result[-800:]),
+                            }
+
+                            skip.update((id(rejected), id(nudge)))
+                            messages.extend((rejected, nudge))
+
+                            continue
+
+                        else:
+
+                            content += CODE_FAILED.format(error=result[-400:])
+
+                if not tool_calls and ran_code and found is None:
+                    content = self._with_code(
+                        content,
+                        ran_code,
+                        [m for m in messages if id(m) not in skip],
+                    )
 
                 yield {
                     "type": "done",
@@ -748,6 +834,9 @@ class Agent:
                 }
             )
 
+            # Erros desta ronda, para o modelo corrigir
+            hints = []
+
             for name, arguments, key in parsed_calls:
 
                 # Ferramenta já executada com os mesmos argumentos:
@@ -787,20 +876,38 @@ class Agent:
                     "arguments": self._plain(arguments),
                 }
 
-                if name in SLOW_TOOLS:
+                missing = missing_arguments(all_schemas, name, arguments)
+                run = True
 
-                    result, ok = await asyncio.to_thread(
-                        self._execute_tool,
-                        name,
-                        arguments
-                    )
+                if reflection.exhausted(name):
 
-                else:
+                    result, ok, run = (
+                        f"A ferramenta {name} já não é executada neste pedido: "
+                        "falhou demasiadas vezes."
+                    ), False, False
 
-                    result, ok = self._execute_tool(
-                        name,
-                        arguments
-                    )
+                elif missing:
+
+                    result, ok, run = (
+                        "Faltam parâmetros obrigatórios: " + ", ".join(missing)
+                    ), False, False
+
+                if run:
+
+                    if name in SLOW_TOOLS:
+
+                        result, ok = await asyncio.to_thread(
+                            self._execute_tool,
+                            name,
+                            arguments
+                        )
+
+                    else:
+
+                        result, ok = self._execute_tool(
+                            name,
+                            arguments
+                        )
 
                 executed[key] = result
                 ran_code = self._code_of(name, arguments) or ran_code
@@ -824,6 +931,17 @@ class Agent:
                             arguments.get("category")
                         ):
                             saved_instruction = True
+
+                # Erro verdadeiro (não um "não encontrei"): volta ao modelo
+                errored = not ok or (
+                    name == "run_code" and result.startswith("FALHOU")
+                )
+
+                if errored:
+                    hints.append(reflection.tool_failed(name, result))
+
+                elif name == "run_code" and result.startswith("SUCESSO"):
+                    verified.add(str(arguments.get("code") or "").strip())
 
                 # O cartão só diz "feito" se a ferramenta o confirmou
                 ok = self._succeeded(name, arguments, result, ok)
@@ -866,6 +984,12 @@ class Agent:
                 }
                 return
 
+            if hints:
+
+                nudge = {"role": "user", "content": "\n\n".join(hints)}
+                skip.add(id(nudge))
+                messages.append(nudge)
+
         # -------------------------------------------------
         # LIMITE DE ITERAÇÕES ATINGIDO
         # -------------------------------------------------
@@ -898,6 +1022,47 @@ class Agent:
             return None
 
         return str(arguments.get("language") or "python"), code.strip()
+
+    def _code_to_test(
+        self, message: str, content: str, verified: set, ran: bool = False
+    ):
+
+        """(linguagem, código, ferramenta) se houver código por testar."""
+
+        if not ran and not _WANTS_CODE.search(_plain_text(message)):
+            return None
+
+        tool = next(
+            (
+                t for t in getattr(self.tool_manager, "tools", [])
+                if t.name == "run_code"
+            ),
+            None,
+        )
+        found = Reflection.code_in(content)
+
+        if tool is None or found is None or found[1] in verified:
+            return None
+
+        return found[0], found[1], tool
+
+    @staticmethod
+    def _test_code(tool, arguments: dict) -> tuple[str, bool]:
+
+        """Devolve (resultado, foi_testado). Nunca pede autorizações."""
+
+        try:
+            result = str(tool.execute(arguments))
+        except Exception as error:  # noqa: BLE001
+            return str(error), False
+
+        # Docker parado, imagem ou biblioteca em falta: fica por testar
+        if getattr(tool, "pending", None) is not None:
+            tool.take_pending()
+
+            return result, False
+
+        return result, result.startswith(("SUCESSO", "FALHOU"))
 
     @staticmethod
     def _with_code(content: str, ran_code, messages: list) -> str:

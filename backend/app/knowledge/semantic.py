@@ -10,6 +10,7 @@ disponível, fica só a pesquisa por palavras.
     JARVIS_SEMANTIC       0 desliga a pesquisa semântica
     JARVIS_EMBED_MODEL    por defeito: embeddinggemma
     JARVIS_SEMANTIC_MIN   semelhança mínima (por defeito: 0.35)
+    JARVIS_EMBED_GPU      1 corre os embeddings na placa gráfica
 
 Para ver as pontuações de uma pergunta (na pasta backend):
     python -m app.knowledge.semantic "como reduzir a VRAM?"
@@ -60,9 +61,10 @@ def enabled() -> bool:
 def ollama_embed(texts: list[str], timeout: float) -> list[list[float]]:
     from ollama import Client
 
-    # num_gpu 0: corre no CPU, para não tirar o modelo de conversa da VRAM
+    # Por defeito no CPU, para não tirar o modelo de conversa da VRAM
+    options = {} if read_setting("JARVIS_EMBED_GPU") == "1" else {"num_gpu": 0}
     response = Client(timeout=timeout).embed(
-        model=model_name(), input=texts, options={"num_gpu": 0}
+        model=model_name(), input=texts, options=options
     )
 
     return [list(vector) for vector in response["embeddings"]]
@@ -328,9 +330,10 @@ def fuse(words: list[Hit], meaning: list[Hit], limit: int) -> list[Hit]:
 
 
 def hybrid_search(vault: Vault, query: str, limit=5, min_score=1.0,
-                  fallback=True, size=500) -> list[Hit]:
+                  fallback=True, size=500, words_query=None) -> list[Hit]:
+    # words_query: outro texto só para a pesquisa por palavras
     words = vault.search(
-        query, limit=10, min_score=min_score,
+        query if words_query is None else words_query, limit=10, min_score=min_score,
         fallback=fallback, excerpt_size=size,
     )
 

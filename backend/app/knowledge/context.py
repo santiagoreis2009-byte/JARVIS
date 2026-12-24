@@ -7,12 +7,30 @@ import os
 
 from .router import looks_personal
 from .semantic import hybrid_search
-from .vault import Vault, normalize_title, plain
+from .vault import Vault, normalize_title, plain, significant_words
 
 
 MAX_HITS = 3
 MIN_SCORE = 4.0
 MAX_CHARS = 2400
+
+# Palavras de "como pedir", que não dizem o tema: sozinhas faziam entrar
+# notas sem relação (só na escolha automática, não na pesquisa pedida)
+REQUEST_WORDS = {
+    "escreve", "escrever", "cria", "criar", "programa", "codigo", "script",
+    "funcao", "mostre", "mostra", "mostrar", "primeiro", "primeiros",
+    "primeira", "primeiras", "exemplo", "lista", "ajuda", "diz", "preciso",
+}
+
+
+def topic_words(message) -> str:
+
+    """O pedido sem as palavras genéricas."""
+
+    return " ".join(
+        word for word in significant_words(message)
+        if word not in REQUEST_WORDS
+    )
 
 RULES = (
     "Memória híbrida do JARVIS:\n"
@@ -96,6 +114,7 @@ def build_knowledge(message) -> tuple[str, list]:
                 limit=MAX_HITS,
                 min_score=MIN_SCORE,
                 fallback=False,
+                words_query=topic_words(message),
             )
 
             if hits:
